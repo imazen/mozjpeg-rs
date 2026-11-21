@@ -65,7 +65,7 @@ png = { version = "0.18.1", optional = true }
 # (1.5.0 minimum: simd_eq is an inherent method; the CmpEq trait is deprecated)
 wide = "1.5.0"
 # Safe SIMD with capability tokens
-archmage = { version = "0.9.17", features = ["macros"] }
+archmage = { version = "0.9.32", features = ["macros"] }
 # Safe unaligned SIMD memory operations (no token parameter needed)
 safe_unaligned_simd = "0.2.5"
 # C mozjpeg differential testing lives in the unpublished `crates/sys-config`
