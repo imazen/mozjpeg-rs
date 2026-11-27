@@ -692,14 +692,7 @@ impl QuantTable {
     pub fn scaled(base: &[u16; DCTSIZE2], scale_factor: u32, force_baseline: bool) -> Self {
         let mut values = [0u16; DCTSIZE2];
         for i in 0..DCTSIZE2 {
-            let mut temp = ((base[i] as u32) * scale_factor + 50) / 100;
-            // Clamp to valid range
-            if temp == 0 {
-                temp = 1;
-            }
-            if temp > 32767 {
-                temp = 32767;
-            }
+            let mut temp = (((base[i] as u32) * scale_factor + 50) / 100).clamp(1, 32767);
             if force_baseline && temp > 255 {
                 temp = 255;
             }
