@@ -73,8 +73,8 @@ rgb = { version = "0.8", optional = true }
 # Cooperative cancellation trait (zero-cost when using Unstoppable)
 enough = { version = "0.4.2", features = ["std"] }
 # Optional: zencodec trait implementations for zen codec ecosystem
-zencodec = { version = "0.1.25", optional = true }
-zenpixels = { version = "0.2.10", optional = true }
+zencodec = { version = ">=0.3.0, <0.4.0", optional = true }
+zenpixels = { version = ">=0.5.0, <0.6.0", optional = true }
 # Optional: SIMD-optimized pixel format conversions (BGRA↔RGB swizzle)
 garb = { version = "0.2.5", optional = true, default-features = false }
 
@@ -140,3 +140,10 @@ manual_div_ceil = "allow"
 manual_range_contains = "allow"
 expect_fun_call = "allow"
 absurd_extreme_comparisons = "allow"
+
+[patch.crates-io]
+# Keep the unpublished zenpixels 0.5 / zencodec 0.3 cohort on one single revision.
+zenpixels = { git = "https://github.com/imazen/zenpixels", rev = "7fa068834f8074c2630a352b25f355f7c90751f8" }
+zencodec = { git = "https://github.com/imazen/zencodec", rev = "5d4f6c473404c09c95f404543f8a16a1e3cb8477" }
+garb = { git = "https://github.com/imazen/garb", rev = "457ff8b9153e9d675a39dc098052b2ffeb6206fa" }
+linear-srgb = { git = "https://github.com/imazen/linear-srgb", rev = "ae83f19426737635fee3dd16f228681019f52585" }
