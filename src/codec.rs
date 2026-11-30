@@ -14,9 +14,12 @@
 //! | `Encoder` | [`MozjpegEncoder`] |
 //! | `AnimationFrameEncoder` | `()` (JPEG has no animation) |
 
-use zencodec::encode::{EncodeCapabilities, EncodeOutput, EncodePolicy};
-use zencodec::{ImageFormat, Metadata, ResourceLimits, StopToken, UnsupportedOperation};
-use zenpixels::{PixelDescriptor, PixelSlice};
+use zencodec::encode::{BoxedError, EncodeCapabilities, EncodeOutput, EncodePolicy};
+use zencodec::{
+    ImageFormat, Metadata, MetadataPolicy, Orientation, ResourceLimits, SharedPulse,
+    UnsupportedOperation,
+};
+use zenpixels::{PixelFormat, PixelView, PixelViewMut};
 
 use crate::error::Error;
 use crate::types::{Preset, Subsampling};
@@ -46,12 +49,26 @@ static MOZJPEG_ENCODE_CAPS: EncodeCapabilities = EncodeCapabilities::new()
 /// 4-byte-per-pixel path (mozjpeg discards byte 3 for JCS_EXT_RGBA / RGBX).
 /// For BGRA8 input, callers should swizzle to RGBA with
 /// `garb::bytes::bgra_to_rgba_inplace` (or the buffered variant) first.
-static ENCODE_DESCRIPTORS: &[PixelDescriptor] = &[
-    PixelDescriptor::RGB8_SRGB,
-    PixelDescriptor::RGBA8_SRGB,
-    PixelDescriptor::RGBX8_SRGB,
-    PixelDescriptor::GRAY8_SRGB,
+static ENCODE_PIXEL_FORMATS: &[PixelFormat] = &[
+    PixelFormat::RGB8_SRGB,
+    PixelFormat::RGBA8_SRGB,
+    PixelFormat::RGBX8_SRGB,
+    PixelFormat::GRAY8_SRGB,
 ];
+
+/// XMP APP1 namespace header (`http://ns.adobe.com/xap/1.0/\0`).
+const XMP_APP1_NAMESPACE: &[u8] = b"http://ns.adobe.com/xap/1.0/\0";
+
+/// Maximum XMP payload that fits in a single JPEG APP1 marker
+/// (65535 - 2 length bytes - 29 namespace bytes).
+const MAX_SINGLE_MARKER_XMP_LEN: usize = 65_535 - 2 - XMP_APP1_NAMESPACE.len();
+
+/// Maximum EXIF payload that fits in a single JPEG APP1 marker
+/// (65535 - 2 length bytes - 6 `Exif\0\0` bytes).
+const MAX_SINGLE_MARKER_EXIF_LEN: usize = 65_535 - 2 - 6;
+
+/// Maximum ICC profile bytes across 255 APP2 chunks (65519 bytes per chunk).
+const MAX_ICC_PROFILE_LEN: usize = 255 * 65_519;
 
 // ============================================================================
 // EncoderConfig
@@ -126,8 +143,8 @@ impl zencodec::encode::EncoderConfig for MozjpegEncoderConfig {
         ImageFormat::Jpeg
     }
 
-    fn supported_descriptors() -> &'static [PixelDescriptor] {
-        ENCODE_DESCRIPTORS
+    fn supported_pixel_formats() -> &'static [PixelFormat] {
+        ENCODE_PIXEL_FORMATS
     }
 
     fn capabilities() -> &'static EncodeCapabilities {
@@ -208,13 +225,13 @@ impl zencodec::encode::EncoderConfig for MozjpegEncoderConfig {
         compute: &zencodec::estimate::ComputeEnvironment,
     ) -> zencodec::estimate::ResourceEstimate {
         use zencodec::estimate::{ResourceEstimate, ThreadingInformation};
-        let input = image.input_bytes();
+        let input = image.uncompressed_frame_bytes();
         // mozjpeg: serial; peak ~ input + libjpeg working buffers
         // (~a few MB + a fraction of input) + small output (~0.1x input typical).
         let working = (input / 2).saturating_add(4u64 << 20);
         let typ = input.saturating_add(working);
         ResourceEstimate::new(typ, (image.pixels() as f64 / 80_000.0) as u64)
-            .with_peak_max(typ.saturating_mul(2))
+            .with_peak_memory_bytes_max(typ.saturating_mul(2))
             .with_threading(ThreadingInformation::SERIAL)
             .at_cores(compute.cores())
     }
@@ -222,8 +239,9 @@ impl zencodec::encode::EncoderConfig for MozjpegEncoderConfig {
     fn job(self) -> Self::Job {
         MozjpegEncodeJob {
             config: self,
-            stop: None,
+            pulse: None,
             metadata: None,
+            metadata_requirement: None,
             limits: ResourceLimits::none(),
             policy: None,
             image_size: None,
@@ -241,11 +259,18 @@ impl zencodec::encode::EncoderConfig for MozjpegEncoderConfig {
 /// [`MozjpegEncoder`].
 pub struct MozjpegEncodeJob {
     config: MozjpegEncoderConfig,
-    stop: Option<StopToken>,
+    pulse: Option<SharedPulse>,
     metadata: Option<Metadata>,
+    metadata_requirement: Option<Metadata>,
     limits: ResourceLimits,
     policy: Option<EncodePolicy>,
     image_size: Option<(u32, u32)>,
+}
+
+fn policy_conflicts_with_required_metadata(policy: EncodePolicy, required: &Metadata) -> bool {
+    (required.icc_profile.is_some() && !policy.resolve_icc(true))
+        || (required.exif.is_some() && !policy.resolve_exif(true))
+        || (required.xmp.is_some() && !policy.resolve_xmp(true))
 }
 
 impl zencodec::encode::EncodeJob for MozjpegEncodeJob {
@@ -253,14 +278,73 @@ impl zencodec::encode::EncodeJob for MozjpegEncodeJob {
     type Enc = MozjpegEncoder;
     type AnimationFrameEnc = ();
 
-    fn with_stop(mut self, stop: StopToken) -> Self {
-        self.stop = Some(stop);
+    fn with_pulse(mut self, pulse: SharedPulse) -> Self {
+        self.pulse = Some(pulse);
         self
     }
 
-    fn with_metadata(mut self, meta: Metadata) -> Self {
+    fn with_unfiltered_metadata(mut self, meta: Metadata) -> Self {
         self.metadata = Some(meta);
         self
+    }
+
+    fn try_set_metadata_policy(
+        &mut self,
+        meta: Metadata,
+        policy: MetadataPolicy,
+    ) -> Result<(), BoxedError> {
+        let retained = meta.filtered(&policy);
+        // JPEG has no exact carrier for CICP or HDR light-level/mastering values.
+        if retained.cicp.is_some()
+            || retained.content_light_level.is_some()
+            || retained.mastering_display.is_some()
+            || retained.diffuse_white.is_some()
+        {
+            return Err(Box::new(UnsupportedOperation::MetadataRetention));
+        }
+        // Reject blobs that the marker writer cannot emit byte-exact.
+        if retained
+            .icc_profile
+            .as_ref()
+            .is_some_and(|icc| icc.is_empty() || icc.len() > MAX_ICC_PROFILE_LEN)
+            || retained.xmp.as_ref().is_some_and(|xmp| {
+                xmp.is_empty()
+                    || xmp.len() > MAX_SINGLE_MARKER_XMP_LEN
+                    || core::str::from_utf8(xmp).is_err()
+            })
+            || retained.exif.as_ref().is_some_and(|exif| {
+                exif.is_empty()
+                    || exif.len() > MAX_SINGLE_MARKER_EXIF_LEN
+                    || exif.starts_with(b"Exif\0\0")
+            })
+        {
+            return Err(Box::new(UnsupportedOperation::MetadataRetention));
+        }
+        if let Some(exif) = &retained.exif {
+            let Some(parsed) = zencodec::exif::Exif::parse(exif) else {
+                return Err(Box::new(UnsupportedOperation::MetadataRetention));
+            };
+            if retained.orientation != Orientation::Identity
+                && parsed.orientation() != Some(retained.orientation)
+            {
+                return Err(Box::new(UnsupportedOperation::MetadataRetention));
+            }
+        } else if retained.orientation != Orientation::Identity {
+            // Without an EXIF carrier, mozjpeg-rs cannot represent non-identity orientation.
+            return Err(Box::new(UnsupportedOperation::MetadataRetention));
+        }
+        if policy == MetadataPolicy::PreserveExact && meta.exif.is_some() && retained.exif.is_none()
+        {
+            return Err(Box::new(UnsupportedOperation::MetadataRetention));
+        }
+        if let Some(enc_policy) = self.policy
+            && policy_conflicts_with_required_metadata(enc_policy, &retained)
+        {
+            return Err(Box::new(UnsupportedOperation::MetadataRetention));
+        }
+        self.metadata = Some(retained.clone());
+        self.metadata_requirement = Some(retained);
+        Ok(())
     }
 
     fn with_limits(mut self, limits: ResourceLimits) -> Self {
@@ -268,9 +352,21 @@ impl zencodec::encode::EncodeJob for MozjpegEncodeJob {
         self
     }
 
-    fn with_policy(mut self, policy: EncodePolicy) -> Self {
+    fn try_set_policy(&mut self, policy: EncodePolicy) -> Result<(), UnsupportedOperation> {
+        let mut admitted = EncodePolicy::none();
+        admitted.embed_icc = policy.embed_icc;
+        admitted.embed_exif = policy.embed_exif;
+        admitted.embed_xmp = policy.embed_xmp;
+        if admitted != policy {
+            return Err(UnsupportedOperation::EncodePolicy);
+        }
+        if let Some(ref required) = self.metadata_requirement
+            && policy_conflicts_with_required_metadata(policy, required)
+        {
+            return Err(UnsupportedOperation::EncodePolicy);
+        }
         self.policy = Some(policy);
-        self
+        Ok(())
     }
 
     fn with_canvas_size(mut self, width: u32, height: u32) -> Self {
@@ -279,9 +375,23 @@ impl zencodec::encode::EncodeJob for MozjpegEncodeJob {
     }
 
     fn encoder(self) -> Result<MozjpegEncoder, Self::Error> {
+        if let Some(ref required) = self.metadata_requirement {
+            if self.metadata.as_ref() != Some(required) {
+                return Err(Error::UnsupportedFeature(
+                    "metadata modified after try_set_metadata_policy",
+                ));
+            }
+            if let Some(enc_policy) = self.policy
+                && policy_conflicts_with_required_metadata(enc_policy, required)
+            {
+                return Err(Error::UnsupportedFeature(
+                    "encode policy conflicts with required metadata retention",
+                ));
+            }
+        }
         Ok(MozjpegEncoder {
             inner: self.config.to_encoder(),
-            stop: self.stop,
+            pulse: self.pulse,
             metadata: self.metadata,
             limits: self.limits,
             policy: self.policy,
@@ -301,10 +411,11 @@ impl zencodec::encode::EncodeJob for MozjpegEncodeJob {
 
 /// Single-image mozjpeg encoder implementing [`zencodec::encode::Encoder`].
 ///
-/// Supports one-shot `encode()` and row-accumulation `push_rows()` + `finish()`.
+/// Supports one-shot `encode()` / `encode_in_place()` and row-accumulation
+/// `push_rows()` + `finish()`.
 pub struct MozjpegEncoder {
     inner: crate::Encoder,
-    stop: Option<StopToken>,
+    pulse: Option<SharedPulse>,
     metadata: Option<Metadata>,
     limits: ResourceLimits,
     policy: Option<EncodePolicy>,
@@ -317,7 +428,7 @@ struct RowAccumulator {
     data: Vec<u8>,
     width: u32,
     total_rows: u32,
-    descriptor: PixelDescriptor,
+    format: PixelFormat,
 }
 
 impl MozjpegEncoder {
@@ -360,9 +471,8 @@ impl MozjpegEncoder {
                 && let Some(ref xmp) = meta.xmp
             {
                 // XMP is stored in APP1 with "http://ns.adobe.com/xap/1.0/\0" prefix
-                let namespace = b"http://ns.adobe.com/xap/1.0/\0";
-                let mut marker_data = Vec::with_capacity(namespace.len() + xmp.len());
-                marker_data.extend_from_slice(namespace);
+                let mut marker_data = Vec::with_capacity(XMP_APP1_NAMESPACE.len() + xmp.len());
+                marker_data.extend_from_slice(XMP_APP1_NAMESPACE);
                 marker_data.extend_from_slice(xmp);
                 enc = enc.add_marker(1, marker_data);
             }
@@ -373,33 +483,68 @@ impl MozjpegEncoder {
 
     /// Get a reference to the stop token for passing to encode methods.
     fn stop_ref(&self) -> &dyn enough::Stop {
-        match self.stop {
-            Some(ref s) => s,
+        match self.pulse {
+            Some(ref p) => p,
             None => &enough::Unstoppable,
         }
     }
 
-    /// Encode data in the given pixel format using the prepared encoder.
-    fn encode_for_descriptor(
+    /// Encode contiguous pixel bytes in the given pixel format using the prepared encoder.
+    fn encode_for_format(
         &self,
         enc: &crate::Encoder,
         data: &[u8],
         width: u32,
         height: u32,
-        descriptor: PixelDescriptor,
+        format: &PixelFormat,
     ) -> Result<Vec<u8>, Error> {
         let stop = self.stop_ref();
-        if descriptor == PixelDescriptor::GRAY8_SRGB {
+        if *format == PixelFormat::GRAY8_SRGB {
             enc.encode_gray_with_stop(data, width, height, stop)
-        } else if descriptor == PixelDescriptor::RGBA8_SRGB
-            || descriptor == PixelDescriptor::RGBX8_SRGB
-        {
+        } else if *format == PixelFormat::RGBA8_SRGB || *format == PixelFormat::RGBX8_SRGB {
             // Both use 4-byte RGBA layout; byte 3 is ignored by the JPEG encoder.
             enc.encode_rgba_with_stop(data, width, height, stop)
-        } else {
-            // RGB8 or any other 3-byte format
+        } else if *format == PixelFormat::RGB8_SRGB {
             enc.encode_rgb_with_stop(data, width, height, stop)
+        } else {
+            Err(<Self as zencodec::encode::Encoder>::reject(
+                UnsupportedOperation::PixelFormat,
+            ))
         }
+    }
+
+    /// Encode a strided RGBA8/RGBX8 view by stripping alpha and padding to tight RGB8 in one pass.
+    fn encode_strided_rgba_view(
+        &self,
+        enc: &crate::Encoder,
+        pixels: &PixelView<'_>,
+    ) -> Result<Vec<u8>, Error> {
+        let width = pixels.width();
+        let height = pixels.height();
+        let w = width as usize;
+        let h = height as usize;
+        let rgb_row_bytes = w
+            .checked_mul(3)
+            .ok_or(Error::InvalidDimensions { width, height })?;
+        let rgb_len = rgb_row_bytes
+            .checked_mul(h)
+            .ok_or(Error::InvalidDimensions { width, height })?;
+        let mut rgb = Vec::new();
+        rgb.try_reserve_exact(rgb_len)?;
+        rgb.resize(rgb_len, 0u8);
+
+        let src = pixels.as_strided_bytes();
+        let src_stride = pixels.stride_bytes();
+        garb::bytes::rgba_to_rgb_strided(src, &mut rgb, w, h, src_stride, rgb_row_bytes).map_err(
+            |_| Error::BufferSizeMismatch {
+                expected: src_stride
+                    .saturating_mul(h.saturating_sub(1))
+                    .saturating_add(w.saturating_mul(4)),
+                actual: src.len(),
+            },
+        )?;
+
+        enc.encode_rgb_with_stop(&rgb, width, height, self.stop_ref())
     }
 }
 
@@ -407,86 +552,81 @@ impl zencodec::encode::Encoder for MozjpegEncoder {
     type Error = Error;
 
     fn reject(op: UnsupportedOperation) -> Self::Error {
-        Error::UnsupportedFeature(match op {
-            UnsupportedOperation::AnimationEncode => "JPEG does not support animation",
-            UnsupportedOperation::PullEncode => "pull-based encoding not supported",
-            _ => "unsupported operation",
-        })
+        Error::from(op)
     }
 
     fn preferred_strip_height(&self) -> u32 {
         16 // MCU height for 4:2:0
     }
 
-    fn encode(self, pixels: PixelSlice<'_>) -> Result<EncodeOutput, Error> {
+    fn encode(self, pixels: PixelView<'_>) -> Result<EncodeOutput, Error> {
         let enc = self.prepare_encoder();
         let width = pixels.width();
-        let height = pixels.rows();
-        let descriptor = pixels.descriptor();
-        let data = pixels.contiguous_bytes();
+        let height = pixels.height();
+        let format = pixels.format();
 
-        let jpeg_data = self.encode_for_descriptor(&enc, &data, width, height, descriptor)?;
-        Ok(EncodeOutput::new(jpeg_data, ImageFormat::Jpeg))
-    }
-
-    fn encode_srgba8(
-        self,
-        data: &mut [u8],
-        _make_opaque: bool,
-        width: u32,
-        height: u32,
-        stride_pixels: u32,
-    ) -> Result<EncodeOutput, Error> {
-        let enc = self.prepare_encoder();
-        let stop = self.stop_ref();
-
-        // If stride matches width (contiguous), encode RGBA directly — no intermediate buffer.
-        if stride_pixels == width {
-            let jpeg_data = enc.encode_rgba_with_stop(data, width, height, stop)?;
-            return Ok(EncodeOutput::new(jpeg_data, ImageFormat::Jpeg));
+        if !ENCODE_PIXEL_FORMATS.contains(format) {
+            return Err(Self::reject(UnsupportedOperation::PixelFormat));
         }
 
-        // Strided: use garb to swizzle RGBA→RGB, stripping alpha and padding in one pass.
-        let w = width as usize;
-        let h = height as usize;
-        let rgb_len = w * h * 3;
-        let mut rgb = vec![0u8; rgb_len];
-        garb::bytes::rgba_to_rgb_strided(data, &mut rgb, w, h, stride_pixels as usize * 4, w * 3)
-            .map_err(|_| Error::BufferSizeMismatch {
-            expected: stride_pixels as usize * h * 4,
-            actual: data.len(),
-        })?;
+        let jpeg_data = if (*format == PixelFormat::RGBA8_SRGB
+            || *format == PixelFormat::RGBX8_SRGB)
+            && !pixels.is_contiguous()
+        {
+            self.encode_strided_rgba_view(&enc, &pixels)?
+        } else {
+            let data = pixels
+                .to_contiguous_bytes()
+                .map_err(|_| Error::AllocationFailed)?;
+            self.encode_for_format(&enc, &data, width, height, format)?
+        };
 
-        let jpeg_data = enc.encode_rgb_with_stop(&rgb, width, height, stop)?;
         Ok(EncodeOutput::new(jpeg_data, ImageFormat::Jpeg))
     }
 
-    fn push_rows(&mut self, rows: PixelSlice<'_>) -> Result<(), Error> {
+    fn encode_in_place(self, pixels: PixelViewMut<'_>) -> Result<EncodeOutput, Error> {
+        self.encode(pixels.as_view())
+    }
+
+    fn push_rows(&mut self, rows: PixelView<'_>) -> Result<(), Error> {
         let width = rows.width();
-        let descriptor = rows.descriptor();
-        let data = rows.contiguous_bytes();
+        let height = rows.height();
+        let format = rows.format();
+        if !ENCODE_PIXEL_FORMATS.contains(format) {
+            return Err(Self::reject(UnsupportedOperation::PixelFormat));
+        }
+        let data = rows
+            .to_contiguous_bytes()
+            .map_err(|_| Error::AllocationFailed)?;
 
         match &mut self.accumulator {
             None => {
                 let mut buf = Vec::new();
-                let estimated = data.len() * 4;
+                let estimated = data.len().saturating_mul(4);
                 buf.try_reserve(estimated)?;
                 buf.extend_from_slice(&data);
                 self.accumulator = Some(RowAccumulator {
                     data: buf,
                     width,
-                    total_rows: rows.rows(),
-                    descriptor,
+                    total_rows: height,
+                    format: format.clone(),
                 });
             }
             Some(acc) => {
-                if acc.width != width || acc.descriptor != descriptor {
+                if acc.width != width || acc.format != *format {
                     return Err(Error::UnsupportedFeature(
                         "push_rows: width or format changed between calls",
                     ));
                 }
+                acc.data.try_reserve(data.len())?;
                 acc.data.extend_from_slice(&data);
-                acc.total_rows += rows.rows();
+                acc.total_rows =
+                    acc.total_rows
+                        .checked_add(height)
+                        .ok_or(Error::InvalidDimensions {
+                            width,
+                            height: u32::MAX,
+                        })?;
             }
         }
         Ok(())
@@ -495,24 +635,12 @@ impl zencodec::encode::Encoder for MozjpegEncoder {
     fn finish(self) -> Result<EncodeOutput, Error> {
         let enc = self.prepare_encoder();
 
-        let acc = self.accumulator.ok_or(Error::UnsupportedFeature(
+        let acc = self.accumulator.as_ref().ok_or(Error::UnsupportedFeature(
             "finish() called without any push_rows()",
         ))?;
 
-        let stop: &dyn enough::Stop = match &self.stop {
-            Some(s) => s,
-            None => &enough::Unstoppable,
-        };
-
-        let jpeg_data = if acc.descriptor == PixelDescriptor::GRAY8_SRGB {
-            enc.encode_gray_with_stop(&acc.data, acc.width, acc.total_rows, stop)?
-        } else if acc.descriptor == PixelDescriptor::RGBA8_SRGB
-            || acc.descriptor == PixelDescriptor::RGBX8_SRGB
-        {
-            enc.encode_rgba_with_stop(&acc.data, acc.width, acc.total_rows, stop)?
-        } else {
-            enc.encode_rgb_with_stop(&acc.data, acc.width, acc.total_rows, stop)?
-        };
+        let jpeg_data =
+            self.encode_for_format(&enc, &acc.data, acc.width, acc.total_rows, &acc.format)?;
         Ok(EncodeOutput::new(jpeg_data, ImageFormat::Jpeg))
     }
 }
@@ -527,6 +655,10 @@ impl From<UnsupportedOperation> for Error {
             UnsupportedOperation::AnimationEncode => "JPEG does not support animation",
             UnsupportedOperation::RowLevelEncode => "row-level encoding not supported",
             UnsupportedOperation::PullEncode => "pull-based encoding not supported",
+            UnsupportedOperation::PixelFormat => "unsupported pixel format",
+            UnsupportedOperation::EncodePolicy => "unsupported encode policy",
+            UnsupportedOperation::MetadataRetention => "unsupported metadata retention",
+            UnsupportedOperation::GainMapEncode => "gain map encoding not supported",
             _ => "unsupported operation",
         })
     }
@@ -541,6 +673,12 @@ mod tests {
     use super::*;
     use zencodec::encode::{EncodeJob as _, Encoder as _, EncoderConfig as _};
 
+    static RGB8: PixelFormat = PixelFormat::RGB8_SRGB;
+    static RGBA8: PixelFormat = PixelFormat::RGBA8_SRGB;
+    static RGBX8: PixelFormat = PixelFormat::RGBX8_SRGB;
+    static GRAY8: PixelFormat = PixelFormat::GRAY8_SRGB;
+    static BGRA8: PixelFormat = PixelFormat::BGRA8_SRGB;
+
     fn test_pixels_rgb(width: u32, height: u32) -> Vec<u8> {
         vec![128u8; (width * height * 3) as usize]
     }
@@ -549,9 +687,9 @@ mod tests {
     fn default_roundtrip() {
         let pixels = test_pixels_rgb(64, 64);
         let config = MozjpegEncoderConfig::new();
-        let slice = PixelSlice::new(&pixels, 64, 64, 64 * 3, PixelDescriptor::RGB8_SRGB).unwrap();
+        let view = PixelView::new(&pixels, 64, 64, 64 * 3, &RGB8).unwrap();
 
-        let output = config.job().encoder().unwrap().encode(slice).unwrap();
+        let output = config.job().encoder().unwrap().encode(view).unwrap();
         assert!(!output.data().is_empty());
         assert_eq!(output.format(), ImageFormat::Jpeg);
         assert_eq!(&output.data()[..2], &[0xFF, 0xD8]);
@@ -612,18 +750,18 @@ mod tests {
     }
 
     #[test]
-    fn with_metadata() {
+    fn with_unfiltered_metadata() {
         let pixels = test_pixels_rgb(32, 32);
         let config = MozjpegEncoderConfig::new();
         let meta = Metadata::default().with_icc(vec![0u8; 100]);
-        let slice = PixelSlice::new(&pixels, 32, 32, 32 * 3, PixelDescriptor::RGB8_SRGB).unwrap();
+        let view = PixelView::new(&pixels, 32, 32, 32 * 3, &RGB8).unwrap();
 
         let output = config
             .job()
-            .with_metadata(meta)
+            .with_unfiltered_metadata(meta)
             .encoder()
             .unwrap()
-            .encode(slice)
+            .encode(view)
             .unwrap();
         assert!(!output.data().is_empty());
     }
@@ -632,9 +770,9 @@ mod tests {
     fn grayscale_encode() {
         let pixels = vec![128u8; 32 * 32];
         let config = MozjpegEncoderConfig::new();
-        let slice = PixelSlice::new(&pixels, 32, 32, 32, PixelDescriptor::GRAY8_SRGB).unwrap();
+        let view = PixelView::new(&pixels, 32, 32, 32, &GRAY8).unwrap();
 
-        let output = config.job().encoder().unwrap().encode(slice).unwrap();
+        let output = config.job().encoder().unwrap().encode(view).unwrap();
         assert!(!output.data().is_empty());
         assert_eq!(&output.data()[..2], &[0xFF, 0xD8]);
     }
@@ -650,15 +788,8 @@ mod tests {
             let rows = 16u32.min(32 - chunk_start);
             let start = chunk_start as usize * 32 * 3;
             let end = start + rows as usize * 32 * 3;
-            let slice = PixelSlice::new(
-                &pixels[start..end],
-                32,
-                rows,
-                32 * 3,
-                PixelDescriptor::RGB8_SRGB,
-            )
-            .unwrap();
-            encoder.push_rows(slice).unwrap();
+            let view = PixelView::new(&pixels[start..end], 32, rows, 32 * 3, &RGB8).unwrap();
+            encoder.push_rows(view).unwrap();
         }
 
         let output = encoder.finish().unwrap();
@@ -690,7 +821,7 @@ mod tests {
         // 64x64 = 4096 pixels; limit set to 100 → must reject.
         let pixels = test_pixels_rgb(64, 64);
         let config = MozjpegEncoderConfig::new();
-        let slice = PixelSlice::new(&pixels, 64, 64, 64 * 3, PixelDescriptor::RGB8_SRGB).unwrap();
+        let view = PixelView::new(&pixels, 64, 64, 64 * 3, &RGB8).unwrap();
 
         let limits = ResourceLimits::none().with_max_pixels(100);
         let result = config
@@ -698,7 +829,7 @@ mod tests {
             .with_limits(limits)
             .encoder()
             .unwrap()
-            .encode(slice);
+            .encode(view);
 
         let err = result.expect_err("encode should fail when pixel limit exceeded");
         assert!(
@@ -708,8 +839,9 @@ mod tests {
     }
 
     #[test]
-    fn stop_token_cancels_encode() {
+    fn pulse_cancels_encode() {
         use enough::{Stop, StopReason};
+        use zencodec::how_far::StopOnly;
 
         struct AlreadyCancelled;
         impl Stop for AlreadyCancelled {
@@ -723,17 +855,17 @@ mod tests {
 
         let pixels = test_pixels_rgb(64, 64);
         let config = MozjpegEncoderConfig::new();
-        let slice = PixelSlice::new(&pixels, 64, 64, 64 * 3, PixelDescriptor::RGB8_SRGB).unwrap();
+        let view = PixelView::new(&pixels, 64, 64, 64 * 3, &RGB8).unwrap();
 
-        let stop = zencodec::StopToken::new(AlreadyCancelled);
+        let pulse = SharedPulse::new(StopOnly::new(AlreadyCancelled));
         let result = config
             .job()
-            .with_stop(stop)
+            .with_pulse(pulse)
             .encoder()
             .unwrap()
-            .encode(slice);
+            .encode(view);
 
-        let err = result.expect_err("encode should fail when stop token reports cancelled");
+        let err = result.expect_err("encode should fail when pulse reports cancelled");
         assert!(
             matches!(err, Error::Cancelled),
             "expected Error::Cancelled, got: {err:?}"
@@ -748,30 +880,110 @@ mod tests {
             .with_icc(vec![0u8; 100])
             .with_exif(vec![0u8; 50]);
 
-        let slice = PixelSlice::new(&pixels, 32, 32, 32 * 3, PixelDescriptor::RGB8_SRGB).unwrap();
+        let view = PixelView::new(&pixels, 32, 32, 32 * 3, &RGB8).unwrap();
 
         let output_stripped = config
             .clone()
             .job()
-            .with_metadata(meta.clone())
-            .with_policy(EncodePolicy::strip_all())
+            .with_unfiltered_metadata(meta.clone())
+            .try_with_policy(EncodePolicy::strip_all())
+            .unwrap()
             .encoder()
             .unwrap()
-            .encode(slice)
+            .encode(view)
             .unwrap();
 
-        let slice2 = PixelSlice::new(&pixels, 32, 32, 32 * 3, PixelDescriptor::RGB8_SRGB).unwrap();
+        let view2 = PixelView::new(&pixels, 32, 32, 32 * 3, &RGB8).unwrap();
 
         let output_with_meta = config
             .job()
-            .with_metadata(meta)
+            .with_unfiltered_metadata(meta)
             .encoder()
             .unwrap()
-            .encode(slice2)
+            .encode(view2)
             .unwrap();
 
         // The version with metadata should be larger
         assert!(output_with_meta.data().len() > output_stripped.data().len());
+    }
+
+    #[test]
+    fn try_set_policy_rejects_unsupported_fields_without_mutating() {
+        let mut job = MozjpegEncoderConfig::new().job();
+        job.try_set_policy(EncodePolicy::strip_all()).unwrap();
+        assert_eq!(job.policy, Some(EncodePolicy::strip_all()));
+
+        let err = job
+            .try_set_policy(EncodePolicy::none().with_strict(true))
+            .unwrap_err();
+        assert_eq!(err, UnsupportedOperation::EncodePolicy);
+        assert_eq!(job.policy, Some(EncodePolicy::strip_all()));
+
+        let err = job
+            .try_set_policy(EncodePolicy::none().with_color(zencodec::ColorEmitPolicy::Compact))
+            .unwrap_err();
+        assert_eq!(err, UnsupportedOperation::EncodePolicy);
+        assert_eq!(job.policy, Some(EncodePolicy::strip_all()));
+    }
+
+    #[test]
+    fn try_set_metadata_policy_strips_and_rejects_unrepresentable() {
+        let pixels = test_pixels_rgb(32, 32);
+        let config = MozjpegEncoderConfig::new();
+
+        // DISCARD_ALL accepts even records carrying CICP/HDR because filtering drops them.
+        let meta_with_cicp = Metadata::default()
+            .with_icc(vec![1u8; 64])
+            .with_cicp(zencodec::Cicp::SRGB);
+        let discard_all = MetadataPolicy::Custom(zencodec::MetadataFields::DISCARD_ALL);
+        let stripped = config
+            .clone()
+            .job()
+            .try_with_metadata_policy(meta_with_cicp.clone(), discard_all)
+            .unwrap()
+            .encoder()
+            .unwrap()
+            .encode(PixelView::new(&pixels, 32, 32, 32 * 3, &RGB8).unwrap())
+            .unwrap();
+
+        // PreserveExact refuses CICP because JPEG has no native CICP carrier.
+        let err = config
+            .clone()
+            .job()
+            .try_with_metadata_policy(meta_with_cicp, MetadataPolicy::PreserveExact)
+            .err()
+            .expect("CICP must be rejected under PreserveExact");
+        assert!(err.to_string().contains("metadata_retention"));
+
+        // Preserving a non-empty ICC profile embeds it.
+        let meta_icc = Metadata::default().with_icc(vec![1u8; 100]);
+        let with_icc = config
+            .job()
+            .try_with_metadata_policy(meta_icc, MetadataPolicy::PreserveExact)
+            .unwrap()
+            .encoder()
+            .unwrap()
+            .encode(PixelView::new(&pixels, 32, 32, 32 * 3, &RGB8).unwrap())
+            .unwrap();
+        assert!(with_icc.data().len() > stripped.data().len());
+    }
+
+    #[test]
+    fn dyn_encode_job_roundtrip() {
+        use zencodec::encode::DynEncoderConfig as _;
+
+        let pixels = test_pixels_rgb(32, 32);
+        let config = MozjpegEncoderConfig::new().with_generic_effort(0);
+        let mut job = config.dyn_job();
+        job.set_pulse(SharedPulse::default());
+        job.set_unfiltered_metadata(Metadata::default().with_icc(vec![1u8; 64]));
+        job.try_set_policy(EncodePolicy::preserve_all()).unwrap();
+        let enc = job.into_encoder().unwrap();
+        let output = enc
+            .encode(PixelView::new(&pixels, 32, 32, 32 * 3, &RGB8).unwrap())
+            .unwrap();
+        assert_eq!(output.format(), ImageFormat::Jpeg);
+        assert_eq!(&output.data()[..2], &[0xFF, 0xD8]);
     }
 
     #[test]
@@ -785,9 +997,9 @@ mod tests {
             rgba[i * 4 + 3] = 200; // A (should be ignored)
         }
         let config = MozjpegEncoderConfig::new();
-        let slice = PixelSlice::new(&rgba, 64, 64, 64 * 4, PixelDescriptor::RGBA8_SRGB).unwrap();
+        let view = PixelView::new(&rgba, 64, 64, 64 * 4, &RGBA8).unwrap();
 
-        let output = config.job().encoder().unwrap().encode(slice).unwrap();
+        let output = config.job().encoder().unwrap().encode(view).unwrap();
         assert!(!output.data().is_empty());
         assert_eq!(&output.data()[..2], &[0xFF, 0xD8]);
     }
@@ -813,19 +1025,17 @@ mod tests {
         }
 
         let config = MozjpegEncoderConfig::new().with_generic_effort(0);
-        let rgb_slice =
-            PixelSlice::new(&rgb, w, h, w as usize * 3, PixelDescriptor::RGB8_SRGB).unwrap();
+        let rgb_view = PixelView::new(&rgb, w, h, w as usize * 3, &RGB8).unwrap();
         let rgb_output = config
             .clone()
             .job()
             .encoder()
             .unwrap()
-            .encode(rgb_slice)
+            .encode(rgb_view)
             .unwrap();
 
-        let rgba_slice =
-            PixelSlice::new(&rgba, w, h, w as usize * 4, PixelDescriptor::RGBA8_SRGB).unwrap();
-        let rgba_output = config.job().encoder().unwrap().encode(rgba_slice).unwrap();
+        let rgba_view = PixelView::new(&rgba, w, h, w as usize * 4, &RGBA8).unwrap();
+        let rgba_output = config.job().encoder().unwrap().encode(rgba_view).unwrap();
 
         assert_eq!(
             rgb_output.data().len(),
@@ -833,6 +1043,69 @@ mod tests {
             "RGBA and RGB encodes should produce identical output for the same pixel colors"
         );
         assert_eq!(rgb_output.data(), rgba_output.data());
+    }
+
+    #[test]
+    fn encode_in_place_contiguous_and_strided_rgba8_match_rgb8() {
+        let w: u32 = 32;
+        let h: u32 = 32;
+        let stride_bytes = (w as usize + 5) * 4;
+
+        let mut rgb = vec![0u8; (w * h * 3) as usize];
+        let mut rgba_tight = vec![0u8; (w * h * 4) as usize];
+        // Tight-last-row strided buffer (matches PixelViewMut minimum length)
+        let mut rgba_strided = vec![0xAAu8; stride_bytes * (h as usize - 1) + (w as usize) * 4];
+
+        for y in 0..h as usize {
+            for x in 0..w as usize {
+                let r = ((x * 7 + y * 3) & 0xFF) as u8;
+                let g = ((x * 3 + y * 5) & 0xFF) as u8;
+                let b = ((x * 11 + y) & 0xFF) as u8;
+                let i = y * w as usize + x;
+                rgb[i * 3] = r;
+                rgb[i * 3 + 1] = g;
+                rgb[i * 3 + 2] = b;
+                rgba_tight[i * 4] = r;
+                rgba_tight[i * 4 + 1] = g;
+                rgba_tight[i * 4 + 2] = b;
+                rgba_tight[i * 4 + 3] = 0x7F;
+                let s = y * stride_bytes + x * 4;
+                rgba_strided[s] = r;
+                rgba_strided[s + 1] = g;
+                rgba_strided[s + 2] = b;
+                rgba_strided[s + 3] = 0x33;
+            }
+        }
+
+        let config = MozjpegEncoderConfig::new().with_generic_effort(0);
+        let rgb_out = config
+            .clone()
+            .job()
+            .encoder()
+            .unwrap()
+            .encode(PixelView::new(&rgb, w, h, w as usize * 3, &RGB8).unwrap())
+            .unwrap();
+
+        let tight_view = PixelViewMut::new(&mut rgba_tight, w, h, w as usize * 4, &RGBA8).unwrap();
+        let tight_out = config
+            .clone()
+            .job()
+            .encoder()
+            .unwrap()
+            .encode_in_place(tight_view)
+            .unwrap();
+
+        let strided_view =
+            PixelViewMut::new(&mut rgba_strided, w, h, stride_bytes, &RGBA8).unwrap();
+        let strided_out = config
+            .job()
+            .encoder()
+            .unwrap()
+            .encode_in_place(strided_view)
+            .unwrap();
+
+        assert_eq!(tight_out.data(), rgb_out.data());
+        assert_eq!(strided_out.data(), rgb_out.data());
     }
 
     #[test]
@@ -851,15 +1124,8 @@ mod tests {
             let rows = 16u32.min(32 - chunk_start);
             let start = chunk_start as usize * 32 * 4;
             let end = start + rows as usize * 32 * 4;
-            let slice = PixelSlice::new(
-                &rgba[start..end],
-                32,
-                rows,
-                32 * 4,
-                PixelDescriptor::RGBA8_SRGB,
-            )
-            .unwrap();
-            encoder.push_rows(slice).unwrap();
+            let view = PixelView::new(&rgba[start..end], 32, rows, 32 * 4, &RGBA8).unwrap();
+            encoder.push_rows(view).unwrap();
         }
 
         let output = encoder.finish().unwrap();
@@ -868,20 +1134,20 @@ mod tests {
     }
 
     #[test]
-    fn supported_descriptors_include_rgba() {
-        let descs = MozjpegEncoderConfig::supported_descriptors();
+    fn supported_pixel_formats_include_rgba() {
+        let formats = MozjpegEncoderConfig::supported_pixel_formats();
         assert!(
-            descs.contains(&PixelDescriptor::RGBA8_SRGB),
-            "RGBA8_SRGB must be in supported descriptors"
+            formats.contains(&PixelFormat::RGBA8_SRGB),
+            "RGBA8_SRGB must be in supported pixel formats"
         );
     }
 
     #[test]
-    fn supported_descriptors_include_rgbx() {
-        let descs = MozjpegEncoderConfig::supported_descriptors();
+    fn supported_pixel_formats_include_rgbx() {
+        let formats = MozjpegEncoderConfig::supported_pixel_formats();
         assert!(
-            descs.contains(&PixelDescriptor::RGBX8_SRGB),
-            "RGBX8_SRGB must be in supported descriptors"
+            formats.contains(&PixelFormat::RGBX8_SRGB),
+            "RGBX8_SRGB must be in supported pixel formats"
         );
     }
 
@@ -896,9 +1162,9 @@ mod tests {
             rgbx[i * 4 + 3] = 0x13; // padding — deliberately non-opaque
         }
         let config = MozjpegEncoderConfig::new();
-        let slice = PixelSlice::new(&rgbx, 16, 16, 16 * 4, PixelDescriptor::RGBX8_SRGB).unwrap();
+        let view = PixelView::new(&rgbx, 16, 16, 16 * 4, &RGBX8).unwrap();
 
-        let output = config.job().encoder().unwrap().encode(slice).unwrap();
+        let output = config.job().encoder().unwrap().encode(view).unwrap();
         assert!(!output.data().is_empty());
         // JPEG SOI marker.
         assert_eq!(&output.data()[..2], &[0xFF, 0xD8]);
@@ -932,28 +1198,25 @@ mod tests {
         }
 
         let config = MozjpegEncoderConfig::new().with_generic_effort(0);
-        let rgb_slice =
-            PixelSlice::new(&rgb, w, h, w as usize * 3, PixelDescriptor::RGB8_SRGB).unwrap();
-        let rgba_slice =
-            PixelSlice::new(&rgba, w, h, w as usize * 4, PixelDescriptor::RGBA8_SRGB).unwrap();
-        let rgbx_slice =
-            PixelSlice::new(&rgbx, w, h, w as usize * 4, PixelDescriptor::RGBX8_SRGB).unwrap();
+        let rgb_view = PixelView::new(&rgb, w, h, w as usize * 3, &RGB8).unwrap();
+        let rgba_view = PixelView::new(&rgba, w, h, w as usize * 4, &RGBA8).unwrap();
+        let rgbx_view = PixelView::new(&rgbx, w, h, w as usize * 4, &RGBX8).unwrap();
 
         let rgb_out = config
             .clone()
             .job()
             .encoder()
             .unwrap()
-            .encode(rgb_slice)
+            .encode(rgb_view)
             .unwrap();
         let rgba_out = config
             .clone()
             .job()
             .encoder()
             .unwrap()
-            .encode(rgba_slice)
+            .encode(rgba_view)
             .unwrap();
-        let rgbx_out = config.job().encoder().unwrap().encode(rgbx_slice).unwrap();
+        let rgbx_out = config.job().encoder().unwrap().encode(rgbx_view).unwrap();
 
         assert_eq!(
             rgbx_out.data(),
@@ -983,19 +1246,36 @@ mod tests {
             let rows = 16u32.min(32 - chunk_start);
             let start = chunk_start as usize * 32 * 4;
             let end = start + rows as usize * 32 * 4;
-            let slice = PixelSlice::new(
-                &rgbx[start..end],
-                32,
-                rows,
-                32 * 4,
-                PixelDescriptor::RGBX8_SRGB,
-            )
-            .unwrap();
-            encoder.push_rows(slice).unwrap();
+            let view = PixelView::new(&rgbx[start..end], 32, rows, 32 * 4, &RGBX8).unwrap();
+            encoder.push_rows(view).unwrap();
         }
 
         let output = encoder.finish().unwrap();
         assert!(!output.data().is_empty());
         assert_eq!(&output.data()[..2], &[0xFF, 0xD8]);
+    }
+
+    #[test]
+    fn unsupported_pixel_format_rejected() {
+        let pixels = vec![0u8; 16 * 16 * 4];
+        let view = PixelView::new(&pixels, 16, 16, 16 * 4, &BGRA8).unwrap();
+        let err = MozjpegEncoderConfig::new()
+            .job()
+            .encoder()
+            .unwrap()
+            .encode(view)
+            .expect_err("BGRA8_SRGB must be rejected");
+        assert!(matches!(err, Error::UnsupportedFeature(_)));
+    }
+
+    #[test]
+    fn estimate_encode_resources_returns_bounds() {
+        use zencodec::estimate::{ComputeEnvironment, ImageCharacteristics};
+
+        let config = MozjpegEncoderConfig::new();
+        let chars = ImageCharacteristics::new(1024, 768, PixelFormat::RGB8_SRGB);
+        let est = config.estimate_encode_resources(&chars, &ComputeEnvironment::conservative());
+        assert!(est.peak_memory_bytes_est().unwrap() >= chars.uncompressed_frame_bytes());
+        assert!(est.peak_memory_bytes_max().unwrap() >= est.peak_memory_bytes_est().unwrap());
     }
 }
