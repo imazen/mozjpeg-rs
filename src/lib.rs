@@ -579,13 +579,13 @@ pub use imgref_ext::EncodeablePixel;
 ///
 /// ```ignore
 /// use mozjpeg_rs::MozjpegEncoderConfig;
-/// use zencodec::encode::{EncoderConfig, EncodeJob, Encoder};
+/// use zencodec::encode::{EncodeJob, EncoderConfig, Fidelity};
 ///
 /// let config = MozjpegEncoderConfig::new()
-///     .with_generic_quality(85.0)
+///     .with_fidelity(Fidelity::codec_quality(85.0))
 ///     .with_generic_effort(2);
 ///
-/// let output = config.job().encoder()?.encode(pixels)?;
+/// let output = config.job().encode(pixels)?;
 /// ```
 #[cfg(feature = "zencodec")]
 pub use codec::MozjpegEncoderConfig;
