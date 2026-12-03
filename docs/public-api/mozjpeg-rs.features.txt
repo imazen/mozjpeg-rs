@@ -10,22 +10,23 @@
 ## summary
 #
 #   pub modules                                 1
-#   pub types (struct/enum/trait/alias)         6
+#   pub types (struct/enum/trait/alias)         7
 #   inherent methods                            6
-#   trait roster entries (type × trait)         8
+#   trait roster entries (type × trait)         9
 #   auto-trait-complete types                   1
-#   auto-trait exceptions                       2
+#   auto-trait exceptions                       3
 #
 # per-module pub lines:
 #   (root)                            4
-#   codec                             9
+#   codec                            10
 
-## items (10 lines)
+## items (11 lines)
 
 pub mod codec
 pub fn codec::MozjpegEncoderConfig::new() -> Self
 pub fn codec::MozjpegEncoderConfig::with_color_space(self, JpegColorSpace) -> Self
 pub fn codec::MozjpegEncoderConfig::with_subsampling(self, Subsampling) -> Self
+pub struct codec::MozjpegRowEncoder(_)
 pub struct MozjpegEncodeJob [also: codec]
 pub struct MozjpegEncoder [also: codec]
 pub struct MozjpegEncoderConfig [also: codec]
@@ -33,15 +34,17 @@ pub fn codec::MozjpegEncoderConfig::new() -> Self
 pub fn codec::MozjpegEncoderConfig::with_color_space(self, JpegColorSpace) -> Self
 pub fn codec::MozjpegEncoderConfig::with_subsampling(self, Subsampling) -> Self
 
-## trait impls (4 types)
+## trait impls (5 types)
 
 Error: From<zencodec::capabilities::UnsupportedOperation>, From<zencodec::limits::LimitExceeded>
 codec::MozjpegEncodeJob: zencodec::traits::encoding::EncodeJob
 codec::MozjpegEncoder: zencodec::traits::encoder::Encoder
 codec::MozjpegEncoderConfig: Clone, Debug, Default, zencodec::traits::encoding::EncoderConfig
+codec::MozjpegRowEncoder: zencodec::traits::encoder::RowEncoder
 
 ## auto traits
 
 1 types implement all of: Freeze, RefUnwindSafe, Send, Sync, Unpin, UnwindSafe
 codec::MozjpegEncodeJob: !RefUnwindSafe !UnwindSafe
 codec::MozjpegEncoder: !RefUnwindSafe !UnwindSafe
+codec::MozjpegRowEncoder: !RefUnwindSafe !UnwindSafe

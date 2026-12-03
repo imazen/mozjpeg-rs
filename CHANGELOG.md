@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- The optional zencodec adapter uses zencodec 0.2 and zenpixels 0.5.
+  Row encoding declares the raster upfront and reports full-frame buffering.
+  Use `Fidelity` for quality and `MetadataPolicy` for JPEG marker retention.
+
 ### Added
 
 - **`DIVERGENCES.md`**: every known difference from C mozjpeg output: what

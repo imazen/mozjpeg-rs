@@ -20,7 +20,7 @@ mod x86_only {
     use std::path::Path;
 
     fn mozjpeg_output_dir() -> String {
-        std::env::var("MOZJPEG_RS_OUTPUT_DIR").unwrap_or_else(|_| "/mnt/v/output/mozjpeg-rs".into())
+        std::env::var("MOZJPEG_RS_OUTPUT_DIR").unwrap_or_else(|_| "target/mozjpeg-rs-output".into())
     }
 
     fn output_dir() -> String {
