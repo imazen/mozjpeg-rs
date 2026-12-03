@@ -237,7 +237,7 @@ jobs:
       - uses: actions/checkout@v6
 
       - name: Install Rust 1.89.0
-        uses: dtolnay/rust-toolchain@1.89.0
+        uses: dtolnay/rust-toolchain@1.120.0
 
       - name: Build with MSRV
         # Only build main crate - dev dependencies may require newer Rust
