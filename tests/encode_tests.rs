@@ -1932,7 +1932,9 @@ fn three_channel_image(width: u32, height: u32) -> Vec<u8> {
 /// C mozjpeg's `rgb_gray_convert`: Y = 0.299 R + 0.587 G + 0.114 B in 16-bit
 /// fixed point with rounding — the Y of its YCbCr conversion.
 fn c_luma(rgb: &[u8]) -> Vec<u8> {
-    rgb.chunks_exact(3)
+    rgb.as_chunks::<3>()
+        .0
+        .iter()
         .map(|p| {
             ((19595 * p[0] as u32 + 38470 * p[1] as u32 + 7471 * p[2] as u32 + 32768) >> 16) as u8
         })
@@ -2020,7 +2022,9 @@ fn test_gray_subsampling_with_color_input_encodes_luma() {
         let rgb = three_channel_image(width, height);
         let luma = c_luma(&rgb);
         let rgba: Vec<u8> = rgb
-            .chunks_exact(3)
+            .as_chunks::<3>()
+            .0
+            .iter()
             .flat_map(|p| [p[0], p[1], p[2], 0x7F])
             .collect();
         let stride = width as usize * 3 + 5;
@@ -2205,7 +2209,9 @@ fn test_rgb_color_space_keeps_channels_independent() {
     let (width, height) = (48u32, 40u32);
     let pattern = three_channel_image(width, height);
     let rgb: Vec<u8> = pattern
-        .chunks_exact(3)
+        .as_chunks::<3>()
+        .0
+        .iter()
         .flat_map(|p| [p[0], 0, 255])
         .collect();
 
@@ -2297,7 +2303,9 @@ fn test_rgb_color_space_ignores_chroma_settings() {
     let (width, height) = (37u32, 29u32);
     let rgb = three_channel_image(width, height);
     let rgba: Vec<u8> = rgb
-        .chunks_exact(3)
+        .as_chunks::<3>()
+        .0
+        .iter()
         .flat_map(|p| [p[0], p[1], p[2], 0])
         .collect();
     for preset in ALL_PRESETS {
