@@ -8,6 +8,11 @@
 //! blocks, which is a different result than scalar/exact arithmetic; scalar
 //! C is the mathematically exact reference for byte parity.)
 //!
+//! Build the C oracle with `-DCMAKE_C_FLAGS=-ffp-contract=off`, as CI does.
+//! Disabling JSIMD still permits compiler-generated fused multiply-add in C
+//! trellis costs, which can select different coefficients from Rust's
+//! separately rounded operations.
+//!
 //! Tests are skipped (not failed) when the oracle binary is missing.
 
 use mozjpeg_rs::{Encoder, PixelDensity, Subsampling, TrellisConfig, TrellisMode};
@@ -338,32 +343,27 @@ fn test_images() -> Vec<Img> {
             h: 61,
         },
     ];
-    // Bundled photographic image, if present.
-    let png = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/images/1.png");
-    if let Ok(file) = std::fs::File::open(&png) {
-        let decoder = png::Decoder::new(std::io::BufReader::new(file));
-        if let Ok(mut reader) = decoder.read_info() {
-            let mut buf = vec![0u8; reader.output_buffer_size().unwrap_or(0)];
-            if let Ok(info) = reader.next_frame(&mut buf) {
-                let rgb: Vec<u8> = match info.color_type {
-                    png::ColorType::Rgb => buf[..info.buffer_size()].to_vec(),
-                    png::ColorType::Rgba => buf[..info.buffer_size()]
-                        .chunks(4)
-                        .flat_map(|c| [c[0], c[1], c[2]])
-                        .collect(),
-                    _ => Vec::new(),
-                };
-                if !rgb.is_empty() {
-                    imgs.push(Img {
-                        name: "bundled_png",
-                        rgb,
-                        w: info.width,
-                        h: info.height,
-                    });
-                }
-            }
-        }
-    }
+    // The photographic fixture catches rounding differences in trellis costs.
+    let decoder = png::Decoder::new(std::io::Cursor::new(include_bytes!("images/1.png")));
+    let mut reader = decoder.read_info().expect("bundled PNG header");
+    let mut buf = vec![0u8; reader.output_buffer_size().expect("bundled PNG size")];
+    let info = reader.next_frame(&mut buf).expect("bundled PNG pixels");
+    assert_eq!(info.bit_depth, png::BitDepth::Eight);
+    let samples = &buf[..info.buffer_size()];
+    let rgb = match info.color_type {
+        png::ColorType::Rgb => samples.to_vec(),
+        png::ColorType::Rgba => samples
+            .chunks_exact(4)
+            .flat_map(|rgba| [rgba[0], rgba[1], rgba[2]])
+            .collect(),
+        other => panic!("bundled PNG must be RGB or RGBA, got {other:?}"),
+    };
+    imgs.push(Img {
+        name: "bundled_png",
+        rgb,
+        w: info.width,
+        h: info.height,
+    });
     imgs
 }
 

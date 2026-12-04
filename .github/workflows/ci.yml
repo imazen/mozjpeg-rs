@@ -173,7 +173,10 @@ jobs:
       - name: Clone mozjpeg C source (with test exports)
         run: |
           cd ..
-          git clone --depth=1 https://github.com/imazen/mozjpeg.git mozjpeg
+          git init mozjpeg
+          git -C mozjpeg fetch --depth=1 https://github.com/imazen/mozjpeg.git eacbf05d3fefaf2520d61aaef6f78b548a60bb1c
+          git -C mozjpeg switch --detach FETCH_HEAD
+          git -C mozjpeg rev-parse HEAD
 
       - name: Install dependencies
         run: |
@@ -187,7 +190,11 @@ jobs:
           # The fork's CMake takes BUILD_SHARED_LIBS; ENABLE_SHARED/ENABLE_STATIC
           # are ignored, and without static libs there is no cjpeg-static or
           # libjpeg.a, so exact_trellis_parity skips every test.
-          cmake -DCMAKE_BUILD_TYPE=Release -DBUILD_SHARED_LIBS=OFF -DCMAKE_POSITION_INDEPENDENT_CODE=ON ..
+          # JSIMD_FORCENONE selects scalar kernels, but GCC can still emit FMA
+          # in scalar trellis arithmetic on x86-64-v3. Match Rust's separately
+          # rounded operations so the oracle is stable across compiler targets.
+          cmake -DCMAKE_BUILD_TYPE=Release -DBUILD_SHARED_LIBS=OFF -DCMAKE_POSITION_INDEPENDENT_CODE=ON \
+            -DCMAKE_C_FLAGS=-ffp-contract=off ..
           # Build only what the oracle needs. A full `make` also builds
           # djpeg-static, which fails to statically link libpng ("undefined
           # reference to pow") when libpng-dev is installed — unrelated to the
