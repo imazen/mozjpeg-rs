@@ -353,7 +353,9 @@ fn test_images() -> Vec<Img> {
     let rgb = match info.color_type {
         png::ColorType::Rgb => samples.to_vec(),
         png::ColorType::Rgba => samples
-            .chunks_exact(4)
+            .as_chunks::<4>()
+            .0
+            .iter()
             .flat_map(|rgba| [rgba[0], rgba[1], rgba[2]])
             .collect(),
         other => panic!("bundled PNG must be RGB or RGBA, got {other:?}"),
