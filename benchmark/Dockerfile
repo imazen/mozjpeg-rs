@@ -7,7 +7,7 @@
 #   - benchmark_results.csv: Raw data for all images/qualities
 #   - summary.txt: Summary statistics by quality level
 
-FROM rust:1.83-bookworm as builder
+FROM rust:1.99-bookworm AS builder
 
 # Install build dependencies
 RUN apt-get update && apt-get install -y \
