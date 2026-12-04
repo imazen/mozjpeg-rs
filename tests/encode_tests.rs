@@ -4,6 +4,135 @@
 
 use dssim::Dssim;
 use mozjpeg_rs::{Encode, Encoder, QuantTableIdx, StreamingEncoder, Subsampling, TrellisConfig};
+use std::io::Cursor;
+
+#[test]
+fn test_max_output_size_batch_writers() {
+    let (width, height) = (17u32, 25u32);
+    let rgb: Vec<_> = (0..width * height * 3)
+        .map(|i| ((i * 73) ^ (i >> 3)) as u8)
+        .collect();
+    let gray: Vec<_> = rgb
+        .as_chunks::<3>()
+        .0
+        .iter()
+        .map(|pixel| pixel[0])
+        .collect();
+    let encoders = [
+        Encoder::fastest()
+            .subsampling(Subsampling::S440)
+            .restart_interval(1),
+        Encoder::baseline_optimized()
+            .subsampling(Subsampling::S422)
+            .restart_interval_rows(1),
+        Encoder::progressive_balanced()
+            .color_space(mozjpeg_rs::JpegColorSpace::Rgb)
+            .restart_interval_rows(1),
+        Encoder::max_compression().subsampling(Subsampling::S420),
+        Encoder::max_compression().subsampling(Subsampling::Gray),
+    ];
+    for (index, encoder) in encoders.into_iter().enumerate() {
+        let encoder = encoder.quality(95);
+        let mut buffer = vec![0; encoder.max_output_size(width, height).unwrap()];
+        let mut writer = Cursor::new(buffer.as_mut_slice());
+        encoder
+            .encode_rgb_to_writer(&rgb, width, height, &mut writer)
+            .unwrap();
+        let len = writer.position() as usize;
+        let mut decoder = jpeg_decoder::Decoder::new(&buffer[..len]);
+        decoder
+            .decode()
+            .unwrap_or_else(|err| panic!("configuration {index}: {err}"));
+        let frame = decoder.info().unwrap();
+        assert_eq!((frame.width, frame.height), (width as u16, height as u16));
+
+        let mut buffer = vec![0; encoder.max_output_size_gray(width, height).unwrap()];
+        let mut writer = Cursor::new(buffer.as_mut_slice());
+        encoder
+            .encode_gray_to_writer(&gray, width, height, &mut writer)
+            .unwrap();
+        let len = writer.position() as usize;
+        let decoded = jpeg_decoder::Decoder::new(&buffer[..len]).decode().unwrap();
+        assert_eq!(decoded.len(), gray.len());
+    }
+}
+
+#[test]
+fn test_max_output_size_streaming_metadata() {
+    let (width, height) = (9, 17);
+    let base = StreamingEncoder::default().restart_interval(1);
+    // The ICC profile crosses an APP2 segment boundary.
+    let exif = b"II\x2a\x00".to_vec();
+    let xmp = b"<xmp/>".to_vec();
+    let icc = vec![0xff; 65_520];
+    let marker = vec![0xff; 61];
+    let encoder = base
+        .clone()
+        .exif_data(exif)
+        .xmp_data(xmp)
+        .icc_profile(icc)
+        .add_marker(15, marker);
+    let rgb = vec![128; (width * height * 3) as usize];
+    let gray = vec![128; (width * height) as usize];
+
+    let rgb_bound = encoder.max_output_size(width, height).unwrap();
+    let mut buffer = vec![0; rgb_bound];
+    let mut stream = encoder
+        .clone()
+        .start_rgb(width, height, Cursor::new(buffer.as_mut_slice()))
+        .unwrap();
+    stream.write_scanlines(&rgb).unwrap();
+    let len = stream.finish().unwrap().position() as usize;
+    assert_eq!(
+        rgb_bound - base.max_output_size(width, height).unwrap(),
+        len - base.encode_rgb(&rgb, width, height).unwrap().len(),
+    );
+    assert_eq!(
+        jpeg_decoder::Decoder::new(&buffer[..len])
+            .decode()
+            .unwrap()
+            .len(),
+        rgb.len(),
+    );
+
+    let gray_bound = encoder.max_output_size_gray(width, height).unwrap();
+    let mut buffer = vec![0; gray_bound];
+    let mut stream = encoder
+        .start_gray(width, height, Cursor::new(buffer.as_mut_slice()))
+        .unwrap();
+    stream.write_scanlines(&gray).unwrap();
+    let len = stream.finish().unwrap().position() as usize;
+    assert_eq!(
+        gray_bound - base.max_output_size_gray(width, height).unwrap(),
+        len - base.encode_gray(&gray, width, height).unwrap().len(),
+    );
+    assert_eq!(
+        jpeg_decoder::Decoder::new(&buffer[..len])
+            .decode()
+            .unwrap()
+            .len(),
+        gray.len(),
+    );
+}
+
+#[test]
+fn test_max_output_size_invalid_and_large_dimensions() {
+    let batch = Encoder::default();
+    let stream = StreamingEncoder::default();
+    for (width, height) in [(0, 1), (1, 0), (65_536, 1), (1, u32::MAX)] {
+        let expected = Err(mozjpeg_rs::Error::InvalidDimensions { width, height });
+        assert_eq!(batch.max_output_size(width, height), expected);
+        assert_eq!(batch.max_output_size_gray(width, height), expected);
+        assert_eq!(stream.max_output_size(width, height), expected);
+        assert_eq!(stream.max_output_size_gray(width, height), expected);
+    }
+    let bound = batch.max_output_size(65_535, 65_535);
+    if usize::BITS == 32 {
+        assert_eq!(bound, Err(mozjpeg_rs::Error::AllocationFailed));
+    } else {
+        assert!(bound.unwrap() as u64 > u64::from(u32::MAX));
+    }
+}
 
 /// Verify JPEG output can be decoded by an external decoder
 #[test]

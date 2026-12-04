@@ -61,6 +61,7 @@ use crate::trellis_exact::{
 use crate::types::{JpegColorSpace, Limits, PixelDensity, Preset, Subsampling, TrellisConfig};
 
 pub(crate) mod helpers;
+mod output_size;
 mod streaming;
 
 pub(crate) use helpers::{
@@ -1114,10 +1115,67 @@ impl Encoder {
     // Resource Estimation
     // =========================================================================
 
+    /// Upper bound in bytes for a JPEG encoded from RGB, RGBA, or planar YCbCr
+    /// input with these settings and dimensions.
+    ///
+    /// Use this to size a fixed buffer for
+    /// [`encode_rgb_to_writer`](Self::encode_rgb_to_writer) or another color
+    /// writer method. The bound includes configured metadata and can be
+    /// substantially larger than a typical JPEG. Use
+    /// [`max_output_size_gray`](Self::max_output_size_gray) for grayscale input.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the dimensions are invalid or the bound is too large
+    /// for a buffer on this platform. Encoding still checks input and limits.
+    pub fn max_output_size(&self, width: u32, height: u32) -> Result<usize> {
+        let packed_sampling = if self.color_space == JpegColorSpace::Rgb {
+            Subsampling::S444
+        } else {
+            self.c_sampling()
+        };
+        // Planar input is already downsampled and uses the configured sampling
+        // even when packed input gets the C-compatible sampling override.
+        self.output_size_bound(width, height, packed_sampling, self.subsampling)
+    }
+
+    /// Upper bound in bytes for a JPEG written by
+    /// [`encode_gray_to_writer`](Self::encode_gray_to_writer).
+    ///
+    /// Includes configured metadata. Returns an error for invalid dimensions
+    /// or if the bound is too large for a buffer on this platform.
+    pub fn max_output_size_gray(&self, width: u32, height: u32) -> Result<usize> {
+        self.output_size_bound(width, height, Subsampling::Gray, Subsampling::Gray)
+    }
+
+    fn output_size_bound(
+        &self,
+        width: u32,
+        height: u32,
+        packed_sampling: Subsampling,
+        planar_sampling: Subsampling,
+    ) -> Result<usize> {
+        validate_dimensions(width, height)?;
+        let restart = RestartSpec {
+            interval: self.restart_interval.into(),
+            rows: self.restart_in_rows.into(),
+        };
+        let image_bytes =
+            |sampling| output_size::image_bytes(width, height, sampling, self.progressive, restart);
+        output_size::with_metadata(
+            image_bytes(packed_sampling).max(image_bytes(planar_sampling)),
+            self.exif_data.as_deref(),
+            self.xmp_data.as_deref(),
+            self.icc_profile.as_deref(),
+            &self.custom_markers,
+        )
+    }
+
     /// Estimate resource usage for encoding an RGB image of the given dimensions.
     ///
     /// Returns peak memory usage (in bytes) and a relative CPU cost multiplier.
     /// Useful for scheduling, enforcing resource limits, or providing feedback.
+    /// For a fixed output buffer, use [`max_output_size`](Self::max_output_size).
     ///
     /// # Arguments
     /// * `width` - Image width in pixels
@@ -2881,6 +2939,8 @@ impl Encoder {
     }
 
     /// Encode RGB image data to a writer.
+    ///
+    /// Use [`max_output_size`](Self::max_output_size) to size a fixed buffer.
     pub fn encode_rgb_to_writer<W: Write>(
         &self,
         rgb_data: &[u8],

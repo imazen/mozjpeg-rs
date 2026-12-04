@@ -26,6 +26,14 @@ const JFIF_ID: [u8; 5] = *b"JFIF\0";
 /// JFIF version 1.01
 const JFIF_VERSION: [u8; 2] = [1, 1];
 
+// Metadata lengths shared with the encoder's output size bound.
+pub(crate) const SEGMENT_OVERHEAD: usize = 4; // marker and length field
+pub(crate) const EXIF_ID: &[u8] = b"Exif\0\0";
+pub(crate) const XMP_ID: &[u8] = b"http://ns.adobe.com/xap/1.0/\0";
+const ICC_ID: &[u8] = b"ICC_PROFILE\0";
+pub(crate) const ICC_HEADER_LEN: usize = ICC_ID.len() + 2; // sequence and count
+pub(crate) const ICC_CHUNK_LEN: usize = 65533 - ICC_HEADER_LEN;
+
 /// Marker writer for JPEG encoding.
 pub struct MarkerWriter<W: Write> {
     output: W,
@@ -392,7 +400,7 @@ impl<W: Write> MarkerWriter<W> {
         self.emit_marker(0xE1)?;
 
         // Length = 2 (length field) + 6 ("Exif\0\0") + data length
-        let total_len = 2 + 6 + exif_data.len();
+        let total_len = 2 + EXIF_ID.len() + exif_data.len();
         if total_len > 65535 {
             return Err(std::io::Error::new(
                 std::io::ErrorKind::InvalidData,
@@ -402,7 +410,7 @@ impl<W: Write> MarkerWriter<W> {
         self.emit_2bytes(total_len as u16)?;
 
         // EXIF identifier
-        for &b in b"Exif\0\0" {
+        for &b in EXIF_ID {
             self.emit_byte(b)?;
         }
 
@@ -426,13 +434,11 @@ impl<W: Write> MarkerWriter<W> {
     /// Extended XMP (multi-segment, >64KB) is not supported; the standard
     /// packet must fit in a single APP1 segment.
     pub fn write_app1_xmp(&mut self, xmp_data: &[u8]) -> std::io::Result<()> {
-        const XMP_NS: &[u8] = b"http://ns.adobe.com/xap/1.0/\0";
-
         // APP1 marker
         self.emit_marker(0xE1)?;
 
         // Length = 2 (length field) + namespace + data length
-        let total_len = 2 + XMP_NS.len() + xmp_data.len();
+        let total_len = 2 + XMP_ID.len() + xmp_data.len();
         if total_len > 65535 {
             return Err(std::io::Error::new(
                 std::io::ErrorKind::InvalidData,
@@ -442,7 +448,7 @@ impl<W: Write> MarkerWriter<W> {
         self.emit_2bytes(total_len as u16)?;
 
         // XMP identifier
-        for &b in XMP_NS {
+        for &b in XMP_ID {
             self.emit_byte(b)?;
         }
 
@@ -509,15 +515,11 @@ impl<W: Write> MarkerWriter<W> {
     /// # Arguments
     /// * `profile` - Raw ICC profile data
     pub fn write_icc_profile(&mut self, profile: &[u8]) -> std::io::Result<()> {
-        const ICC_OVERHEAD: usize = 14; // "ICC_PROFILE\0" + seq + count
-        const MAX_BYTES_IN_MARKER: usize = 65533;
-        const MAX_DATA_BYTES: usize = MAX_BYTES_IN_MARKER - ICC_OVERHEAD;
-
         if profile.is_empty() {
             return Ok(());
         }
 
-        let chunks: Vec<&[u8]> = profile.chunks(MAX_DATA_BYTES).collect();
+        let chunks: Vec<&[u8]> = profile.chunks(ICC_CHUNK_LEN).collect();
         let num_chunks = chunks.len();
 
         if num_chunks > 255 {
@@ -532,11 +534,11 @@ impl<W: Write> MarkerWriter<W> {
             self.emit_marker(0xE2)?;
 
             // Length = 2 + 12 ("ICC_PROFILE\0") + 2 (seq/count) + data
-            let len = 2 + 12 + 2 + chunk.len();
+            let len = 2 + ICC_HEADER_LEN + chunk.len();
             self.emit_2bytes(len as u16)?;
 
             // ICC_PROFILE identifier
-            for &b in b"ICC_PROFILE\0" {
+            for &b in ICC_ID {
                 self.emit_byte(b)?;
             }
 
