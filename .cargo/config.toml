@@ -9,3 +9,8 @@ bench-cid22 = "run --release --example pareto_benchmark -- --cid22-only"
 
 # Run microbenchmarks (criterion)
 bench-micro = "bench --bench encode"
+
+[env]
+# Keep API snapshots on the rustdoc JSON version used to review them.
+# The generator currently misclassifies auto traits from later nightlies.
+ZEN_API_DOC_TOOLCHAIN = "nightly-2026-10-13"
