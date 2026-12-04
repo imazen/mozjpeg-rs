@@ -150,7 +150,7 @@ harness = false
 [patch.crates-io]
 # Keep the unpublished zenpixels 0.5 / zencodec 0.2 integration cohort.
 zenpixels = { git = "https://github.com/imazen/zenpixels", rev = "08f3753ff9a776c84a38269a6b750316946c6d14" }
-zencodec = { git = "https://github.com/imazen/zencodec", rev = "069dc00aa8aa0086b652eb016ed139e521b2745b" }
+zencodec = { git = "https://github.com/imazen/zencodec", rev = "845c7d12da152fcfac3ed803ceba9e044a723473" }
 garb = { git = "https://github.com/imazen/garb", rev = "457ff8b9153e9d675a39dc098052b2ffeb6206fa" }
 linear-srgb = { git = "https://github.com/imazen/linear-srgb", rev = "ae83f19426737635fee3dd16f228681019f52585" }
-zenmeta = { git = "https://github.com/imazen/zencodec", rev = "069dc00aa8aa0086b652eb016ed139e521b2745b" }
+zenmeta = { git = "https://github.com/imazen/zencodec", rev = "845c7d12da152fcfac3ed803ceba9e044a723473" }
