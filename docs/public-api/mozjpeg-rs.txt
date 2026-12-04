@@ -6,7 +6,7 @@
 # impls omitted; re-export duplicates annotated `[also: path]`.
 # DO NOT EDIT BY HAND — commit regenerated changes with the code.
 #
-# files: mozjpeg-rs.txt 268 lines (supported surface) | mozjpeg-rs.features.txt 20 added (features: fast-yuv,imgref,png,simd,simd-intrinsics,zencodec) | mozjpeg-rs.internal.txt 404 lines (571 hidden + 0 excluded-feature)
+# files: mozjpeg-rs.txt 272 lines (supported surface) | mozjpeg-rs.features.txt 20 added (features: fast-yuv,imgref,png,simd,simd-intrinsics,zencodec) | mozjpeg-rs.internal.txt 404 lines (571 hidden + 0 excluded-feature)
 
 ## summary
 #
@@ -14,7 +14,7 @@
 #   pub types (struct/enum/trait/alias)        18
 #   pub consts/statics                         27
 #   free functions                              8
-#   inherent methods                           92
+#   inherent methods                           96
 #   struct fields                              58
 #   enum variants                              45
 #   re-exports                                  4
@@ -23,10 +23,10 @@
 #   auto-trait exceptions                       1
 #
 # per-module pub lines:
-#   (root)                          250
+#   (root)                          254
 #   imgref_ext                        4
 
-## items (247 lines)
+## items (251 lines)
 
 pub mod mozjpeg_rs
 pub use DCTSIZE2
@@ -173,6 +173,8 @@ pub fn Encoder::force_baseline(self, bool) -> Self
 pub fn Encoder::icc_profile(self, alloc::vec::Vec<u8>) -> Self
 pub fn Encoder::limits(self, Limits) -> Self
 pub fn Encoder::max_compression() -> Self
+pub fn Encoder::max_output_size(&self, u32, u32) -> Result<usize>
+pub fn Encoder::max_output_size_gray(&self, u32, u32) -> Result<usize>
 pub fn Encoder::new(Preset) -> Self
 pub fn Encoder::optimize_coding(self, bool) -> Self
 pub fn Encoder::optimize_huffman(self, bool) -> Self
@@ -233,6 +235,8 @@ pub fn StreamingEncoder::exif_data(self, alloc::vec::Vec<u8>) -> Self
 pub fn StreamingEncoder::force_baseline(self, bool) -> Self
 pub fn StreamingEncoder::icc_profile(self, alloc::vec::Vec<u8>) -> Self
 pub fn StreamingEncoder::limits(self, Limits) -> Self
+pub fn StreamingEncoder::max_output_size(&self, u32, u32) -> Result<usize>
+pub fn StreamingEncoder::max_output_size_gray(&self, u32, u32) -> Result<usize>
 pub fn StreamingEncoder::pixel_density(self, PixelDensity) -> Self
 pub fn StreamingEncoder::quality(self, u8) -> Self
 pub fn StreamingEncoder::quant_tables(self, QuantTableIdx) -> Self
