@@ -12,11 +12,12 @@ use crate::marker::MarkerWriter;
 use crate::progressive::generate_baseline_scan;
 use crate::quant::{RecipQuantTable, quantize_block_recip};
 use crate::simd::SimdOps;
+use crate::trellis_exact::RestartSpec;
 use crate::types::{ComponentInfo, Limits, PixelDensity, QuantTable, Subsampling};
 
 use super::{
     Encode, create_std_ac_chroma_table, create_std_ac_luma_table, create_std_dc_chroma_table,
-    create_std_dc_luma_table, try_alloc_vec, validate_dimensions,
+    create_std_dc_luma_table, output_size, try_alloc_vec, validate_dimensions,
 };
 
 /// Streaming JPEG encoder configuration.
@@ -422,7 +423,61 @@ impl StreamingEncoder {
         }
     }
 
+    /// Upper bound in bytes for a JPEG written by [`start_rgb`](Self::start_rgb)
+    /// and [`finish`](EncodingStream::finish) with these settings and dimensions.
+    ///
+    /// The bound includes configured metadata and can be substantially larger
+    /// than a typical JPEG. Use it to size a fixed output buffer.
+    ///
+    /// ```
+    /// use mozjpeg_rs::StreamingEncoder;
+    /// use std::io::Cursor;
+    ///
+    /// let encoder = StreamingEncoder::default();
+    /// let mut buffer = vec![0; encoder.max_output_size(16, 16)?];
+    /// let mut stream = encoder.start_rgb(16, 16, Cursor::new(&mut buffer[..]))?;
+    /// stream.write_scanlines(&[128; 16 * 16 * 3])?;
+    /// let len = stream.finish()?.position() as usize;
+    /// let jpeg = &buffer[..len];
+    /// assert!(jpeg.starts_with(&[0xff, 0xd8]));
+    /// # Ok::<(), mozjpeg_rs::Error>(())
+    /// ```
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the dimensions are invalid or the bound is too large
+    /// for a buffer on this platform. Encoding still checks input and limits.
+    pub fn max_output_size(&self, width: u32, height: u32) -> Result<usize> {
+        self.output_size_bound(width, height, self.subsampling)
+    }
+
+    /// Upper bound in bytes for a JPEG written by [`start_gray`](Self::start_gray)
+    /// and [`finish`](EncodingStream::finish).
+    ///
+    /// Includes configured metadata. Returns an error for invalid dimensions
+    /// or if the bound is too large for a buffer on this platform.
+    pub fn max_output_size_gray(&self, width: u32, height: u32) -> Result<usize> {
+        self.output_size_bound(width, height, Subsampling::Gray)
+    }
+
+    fn output_size_bound(&self, width: u32, height: u32, sampling: Subsampling) -> Result<usize> {
+        validate_dimensions(width, height)?;
+        let restart = RestartSpec {
+            interval: self.restart_interval.into(),
+            rows: 0,
+        };
+        output_size::with_metadata(
+            output_size::image_bytes(width, height, sampling, false, restart),
+            self.exif_data.as_deref(),
+            self.xmp_data.as_deref(),
+            self.icc_profile.as_deref(),
+            &self.custom_markers,
+        )
+    }
+
     /// Start streaming RGB encoding to a writer.
+    ///
+    /// Use [`max_output_size`](Self::max_output_size) to size a fixed buffer.
     ///
     /// # Arguments
     /// * `width` - Image width in pixels
