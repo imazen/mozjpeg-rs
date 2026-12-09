@@ -231,7 +231,7 @@ let jpeg = Encoder::default()
 
 ```toml
 [dependencies]
-mozjpeg-rs = "0.9"
+mozjpeg-rs = "0.10"
 almost-enough = "0.4.4"
 ```
 
