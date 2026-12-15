@@ -4,7 +4,7 @@ mozjpeg-rs encodes 8-bit baseline and progressive JPEGs in safe Rust. It ports
 Mozilla’s mozjpeg encoder and uses SIMD on x86-64 and AArch64.
 
 - **Choose mozjpeg-rs** for compatibility with C mozjpeg, a BSD-3-Clause
-  encoder, or a project that needs Rust 1.89.
+  encoder, or a project that needs Rust 1.90.
 - **Choose [zenjpeg](https://docs.rs/zenjpeg/0.9.0/zenjpeg/)** for perceptual
   optimization or JPEG encoding and decoding in one crate. Version 0.9.0
   requires Rust 1.93 and uses AGPL-3.0-only OR LicenseRef-Imazen-Commercial.
@@ -22,12 +22,11 @@ covers quality settings, pixel formats, and row-by-row input.
 
 ## Quick start
 
-This example uses the published mozjpeg-rs 0.9.2 release. It writes a 64 × 48
-JPEG from tightly packed RGB pixels.
+This example writes a 64 × 48 JPEG from tightly packed RGB pixels.
 
 ```toml
 [dependencies]
-mozjpeg-rs = "0.9.2"
+mozjpeg-rs = "0.10.0"
 ```
 
 ```rust
@@ -41,7 +40,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 }
 ```
 
-## Encoding with 0.9.2
+## Encoding
 
 `encode_rgb` takes three bytes per pixel in row order, with no padding.
 The width and height are `u32` values. Quality ranges from 1 to 100.
@@ -74,7 +73,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
 ### Choosing an input method
 
-| Input | [Encoder method](https://docs.rs/mozjpeg-rs/0.9.2/mozjpeg_rs/struct.Encoder.html) |
+| Input | [Encoder method](https://docs.rs/mozjpeg-rs/0.10.0/mozjpeg_rs/struct.Encoder.html) |
 | --- | --- |
 | Packed RGB or RGBA | `encode_rgb` or `encode_rgba`. Composite first if transparency matters. The encoder discards alpha. |
 | One byte of gray per pixel | `encode_gray` |
@@ -93,10 +92,10 @@ when a client disconnects.
 Trellis quantization weighs coefficient error against the bits needed to
 encode each choice. Huffman optimization adapts the code tables to the
 image. Overshoot deringing helps reduce halos along sharp edges.
-The [Encoder API](https://docs.rs/mozjpeg-rs/0.9.2/mozjpeg_rs/struct.Encoder.html)
+The [Encoder API](https://docs.rs/mozjpeg-rs/0.10.0/mozjpeg_rs/struct.Encoder.html)
 also covers smoothing, scan selection, and writing to a stream.
 
-`quant_tables` selects a [QuantTableIdx](https://docs.rs/mozjpeg-rs/0.9.2/mozjpeg_rs/enum.QuantTableIdx.html).
+`quant_tables` selects a [QuantTableIdx](https://docs.rs/mozjpeg-rs/0.10.0/mozjpeg_rs/enum.QuantTableIdx.html).
 The default is `Robidoux` (also called `ImageMagick`). Select `JpegAnnexK`
 for the standard JPEG tables or `Flat` for uniform quantization.
 
@@ -119,10 +118,10 @@ Keep the default C-compatible color conversion for these comparisons.
 The default `fast-yuv` Cargo feature makes `.fast_color(true)` available.
 Calling it selects `zenyuv` conversion, which can round differently.
 
-## Development version (0.10 on main)
+## What changed in 0.10
 
-**Preview · Tier 3 (best effort).** The [changelog](https://github.com/imazen/mozjpeg-rs/blob/main/CHANGELOG.md)
-tracks changes since 0.9.2. Version 0.10 is unreleased.
+See the [changelog](https://github.com/imazen/mozjpeg-rs/blob/main/CHANGELOG.md)
+for changes to the encoder and the C compatibility test harness.
 
 - **Output and parity.** `JpegColorSpace::Rgb` keeps RGB channels separate
   at 4:4:4. `Subsampling::Gray` encodes luma from color input.
@@ -138,15 +137,15 @@ tracks changes since 0.9.2. Version 0.10 is unreleased.
   RGBX, and grayscale views. It packs banded inputs and buffers the full
   image for row encoding.
 
-### Production dependencies on main
+### Production dependencies
 
 The encoder forbids unsafe code. It uses `archmage`, `magetypes`, and
 `safe_unaligned_simd` for SIMD (AVX2 and NEON), `bytemuck` for byte casts,
 and `enough` for cancellation. Portable Rust handles the fallback.
-Default features include `zenyuv`, `imgref`, and `rgb`. The optional codec
+Default features include `zenyuv` 0.2, `imgref`, and `rgb`. The optional codec
 adapter adds `zencodec`, `zenpixels`, `zenmeta`, and `garb`.
 
-Rust 1.89 works without the `png` feature. Enabling `png` requires Rust 1.93
+Rust 1.90 works without the `png` feature. Enabling `png` requires Rust 1.93
 and adds `zenpng` 0.2 for loading corpus images. The helper takes 8-bit
 grayscale or truecolor PNGs and drops alpha while preserving the other
 samples. JPEG encoding runs independently of PNG loading and the C reference

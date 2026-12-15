@@ -46,7 +46,7 @@ use archmage::X64V3Token;
 use archmage::NeonToken;
 
 // ============================================================================
-// Fast YUV color conversion using the yuv crate (when feature enabled)
+// Fast YUV color conversion using zenyuv (when feature enabled)
 // ============================================================================
 
 /// Convert RGB to YCbCr using zenyuv's SIMD-optimized implementation.
@@ -61,10 +61,19 @@ fn convert_rgb_to_ycbcr_yuv(
     cr_out: &mut [u8],
     num_pixels: usize,
 ) {
-    // YuvContext::new is zero-cost (no alloc for u8 box-average 4:4:4).
-    // Treat as 1D image (width=num_pixels, height=1).
-    let mut ctx = zenyuv::YuvContext::new(zenyuv::Range::Full, zenyuv::Matrix::Bt601);
-    ctx.encode_444_u8(rgb, y_out, cb_out, cr_out, num_pixels, 1);
+    // ImgRef stores width as u32. Split very large flat images on a SIMD block boundary.
+    const MAX_PIXELS_PER_ROW: usize = (u32::MAX as usize / 3) & !31;
+    for start in (0..num_pixels).step_by(MAX_PIXELS_PER_ROW) {
+        let end = start.saturating_add(MAX_PIXELS_PER_ROW).min(num_pixels);
+        crate::color::convert_rgb_to_ycbcr(
+            &rgb[start * 3..end * 3],
+            &mut y_out[start..end],
+            &mut cb_out[start..end],
+            &mut cr_out[start..end],
+            end - start,
+            1,
+        );
+    }
 }
 
 /// Function pointer type for forward DCT.
@@ -126,13 +135,13 @@ impl SimdOps {
     /// Select the best available implementations for the current CPU.
     ///
     /// Priority order:
-    /// 1. `fast-yuv` feature: Uses the `yuv` crate for color conversion (~10x faster)
+    /// 1. `fast-yuv` feature: Uses zenyuv for color conversion
     /// 2. Archmage AVX2: Safe SIMD with cached capability token (default on x86_64 with AVX2)
     /// 3. `simd-intrinsics` feature: Hand-written AVX2 intrinsics
     /// 4. Default: `autoversion` autovectorization (safe, ~87% of intrinsics perf)
     #[must_use]
     pub fn detect() -> Self {
-        // Color conversion: prefer yuv crate (fastest), then intrinsics, then scalar
+        // Color conversion: prefer zenyuv, then intrinsics, then scalar
         #[cfg(feature = "fast-yuv")]
         let color_fn: ColorConvertFn = convert_rgb_to_ycbcr_yuv;
 

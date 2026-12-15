@@ -84,9 +84,9 @@ fn descale_p2(_token: NeonToken, v_l: int32x4_t, v_h: int32x4_t) -> int16x8_t {
 
 /// Forward DCT using NEON intrinsics.
 ///
-/// Entry point - uses #[arcane] for safe target_feature dispatch.
+/// Entry point - uses #[attune(wrap)] for safe target_feature dispatch.
 /// Implements the same algorithm as C mozjpeg's jfdctint-neon.
-#[arcane]
+#[attune(wrap)]
 pub fn forward_dct_8x8_neon(
     token: NeonToken,
     samples: &[i16; DCTSIZE2],

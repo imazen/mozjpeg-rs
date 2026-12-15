@@ -1,6 +1,7 @@
 # Moving from mozjpeg-rs 0.9.2 to zenjpeg 0.9.0
 
-Keep mozjpeg-rs if you need Rust 1.89, BSD-3-Clause, or
+mozjpeg-rs 0.9.2 supports Rust 1.89. Version 0.10 raises the minimum to
+Rust 1.90. Keep mozjpeg-rs if you need BSD-3-Clause or
 [byte parity with a specific C mozjpeg configuration](https://github.com/imazen/mozjpeg-rs/blob/main/DIVERGENCES.md).
 Choose zenjpeg for perceptual optimization or for encoding and decoding
 in one crate. zenjpeg 0.9.0 requires Rust 1.93 and uses
@@ -182,7 +183,7 @@ before it can emit JPEG bytes. With the optional `zencodec` feature, sequential
 encoding with fixed Huffman tables and no progressive script allows early
 output. Huffman optimization and progressive scans can require full-image work.
 
-zenjpeg 0.9.0 and the **unreleased mozjpeg-rs 0.10 on main** use zencodec 0.2
+zenjpeg 0.9.0 and mozjpeg-rs 0.10 use zencodec 0.2
 and zenpixels 0.6. The published mozjpeg-rs 0.9.2 adapter uses older versions.
 Check the [zenjpeg 0.9.0 README](https://github.com/imazen/zenjpeg/blob/zenjpeg-v0.9.0/zenjpeg/README.md)
 before sharing adapter code.

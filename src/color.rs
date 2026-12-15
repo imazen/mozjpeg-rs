@@ -133,9 +133,20 @@ pub fn convert_rgb_to_ycbcr(
     debug_assert_eq!(cb_out.len(), width * height);
     debug_assert_eq!(cr_out.len(), width * height);
 
-    // YuvContext::new is zero-cost; u8 box-average 4:4:4 allocates nothing.
-    let mut ctx = zenyuv::YuvContext::new(zenyuv::Range::Full, zenyuv::Matrix::Bt601);
-    ctx.encode_444_u8(rgb, y_out, cb_out, cr_out, width, height);
+    if width == 0 || height == 0 {
+        return;
+    }
+
+    // The encoder enforces its own resource limits before allocating the planes.
+    let mut ctx = zenyuv::YuvContext::new(zenyuv::Range::Full, zenyuv::Matrix::Bt601)
+        .with_max_pixels(u64::MAX);
+    ctx.encode_444_u8(
+        imgref::ImgRef::new(rgb, width * 3, height),
+        imgref::ImgRefMut::new(y_out, width, height),
+        imgref::ImgRefMut::new(cb_out, width, height),
+        imgref::ImgRefMut::new(cr_out, width, height),
+    )
+    .expect("RGB and YCbCr planes must match the supplied dimensions");
 }
 
 /// Convert an RGB image buffer to YCbCr in-place component buffers.

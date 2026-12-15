@@ -9,13 +9,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.10.0] - 2026-12-15
+
 ### Changed
 
 - Portable integer SIMD uses `magetypes` with AVX2, NEON, WASM SIMD128, and
   scalar dispatch. Existing JPEG settings and standalone DCT entry points
-  keep their signatures.
+  keep their signatures. The hand-written AVX2 and NEON kernels use
+  `#[attune(wrap)]` for the existing capability-token boundaries.
+- The opt-in fast color conversion uses zenyuv 0.2 with packed image views.
+  The encoder continues to enforce its own resource limits.
 - The opt-in `png` corpus feature uses `zenpng` and requires Rust 1.93.
-  The encoder and its other features support Rust 1.89.
+  The minimum for the encoder and its other features is Rust 1.90.
+- Perceptual-quality tests and benchmark examples use DSSIM 3.5.1.
 - The optional zencodec adapter uses the published zencodec 0.2 and zenpixels
   0.6 releases. Packed, strided, and banded pixel views are supported.
   Row encoding declares the raster upfront and reports full-frame buffering.
@@ -46,7 +52,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   tables, and `TrellisMode::MozjpegExact { speed_level: 0 }`
   (`tests/ffi_validation.rs`). Also available as
   `MozjpegEncoderConfig::with_color_space` (zencodec) and through
-  `Encoder::to_c_mozjpeg()`. `Subsampling::Gray` with RGB, and planar
+  the internal `sys-config` test harness. `Subsampling::Gray` with RGB, and planar
   YCbCr input, are rejected with `Error::UnsupportedFeature`.
 
 - **`TrellisMode`** and **`TrellisMode::MozjpegExact`** — a public opt-in
@@ -159,22 +165,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   as the major, so the plain requirement meant `^0.1.25` = `>=0.1.25, <0.2.0`
   and a `zencodec 0.2.0` release would have been invisible until this manifest
   was hand-edited. Floors are unchanged (this crate's own minimums), only the
-  ceilings move, and nothing newer is published — `cargo metadata` still
-  resolves one `zencodec 0.1.26` and one `zenpixels 0.2.16`. The standing
+  ceilings move, and at the time no newer series was published. `cargo metadata`
+  resolved one `zencodec 0.1.26` and one `zenpixels 0.2.16` at that point. The standing
   current-plus-next rule is documented in the zencodec repo's `CLAUDE.md`.
 
-## [0.10.0] - unreleased
-
-Breaking release. The break is the price of `Limits` being able to grow: adding
-the EXIF / marker caps below to an all-public-field struct was itself a semver
-break, so `Limits` is sealed in the same version and this is the last time
-adding a limit costs a major bump.
-
-### QUEUED BREAKING CHANGES
-<!-- Empty: everything queued here landed in 0.10.0. Add new items as they are
-     discovered; do NOT ship them piecemeal. -->
-
-### BREAKING
+### Breaking changes
 
 Confirmed by `cargo semver-checks --baseline-version 0.9.2` — two major checks
 failed, both `*_marked_non_exhaustive`, on three items (3907ec4):
@@ -529,6 +524,8 @@ constructible.
 - Platforms: Linux, macOS, Windows (x64 and ARM64)
 - Output compatible with all standard JPEG decoders
 
+[0.10.0]: https://github.com/imazen/mozjpeg-rs/compare/v0.9.2...v0.10.0
+[0.9.2]: https://github.com/imazen/mozjpeg-rs/compare/v0.9.1...v0.9.2
 [0.9.1]: https://github.com/imazen/mozjpeg-rs/compare/v0.9.0...v0.9.1
 [0.6.0]: https://github.com/imazen/mozjpeg-rs/compare/v0.5.5...v0.6.0
 [0.5.5]: https://github.com/imazen/mozjpeg-rs/compare/v0.5.4...v0.5.5

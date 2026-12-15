@@ -2,7 +2,7 @@
 name = "mozjpeg-rs"
 version = "0.10.0"
 edition = "2024"
-rust-version = "1.89"
+rust-version = "1.90"
 license = "BSD-3-Clause"
 repository = "https://github.com/imazen/mozjpeg-rs"
 description = "Pure Rust JPEG encoder based on Mozilla's mozjpeg with trellis quantization"
@@ -35,7 +35,7 @@ exclude = ["apidoc"]
 default = ["fast-yuv", "imgref"]
 # Use `zenyuv` for SIMD color conversion (AVX2/NEON/WASM SIMD128 with scalar fallback).
 # Comparable perf to the `yuv` crate, with ±1 level precision (invisible after JPEG quantization).
-fast-yuv = ["dep:zenyuv"]
+fast-yuv = ["dep:zenyuv", "dep:imgref"]
 # Use hand-written SIMD intrinsics for ~15% better DCT/color performance.
 # Without this, uses `autoversion` autovectorization (safe, ~87% of intrinsics perf).
 simd-intrinsics = []
@@ -58,7 +58,7 @@ imgref = ["dep:imgref", "dep:rgb"]
 zencodec = ["dep:zencodec", "dep:zenpixels", "dep:garb", "dep:zenmeta"]
 
 [dependencies]
-bytemuck = "1.25.0"
+bytemuck = "1.25.2"
 # Optional PNG support for corpus loading
 zenpng = { version = "0.2.0", optional = true, default-features = false }
 # Safe SIMD with capability tokens
@@ -69,12 +69,12 @@ safe_unaligned_simd = "0.2.5"
 # C mozjpeg differential testing lives in the unpublished `crates/sys-config`
 # workspace crate; mozjpeg-sys/libc are dev-dependencies here, not optional deps.
 # Optional: zenyuv for fast SIMD color conversion (AVX2/NEON/WASM + scalar)
-zenyuv = { version = "0.1.0", optional = true, default-features = false, features = ["std"] }
+zenyuv = { version = "0.2.0", optional = true, default-features = false, features = ["std"] }
 # Optional: imgref integration for type-safe pixel formats
-imgref = { version = "1.12.0", optional = true }
+imgref = { version = "1.12.3", optional = true }
 rgb = { version = "0.8.53", optional = true }
 # Cooperative cancellation trait (zero-cost when using Unstoppable)
-enough = { version = "0.4.2", features = ["std"] }
+enough = { version = "0.4.5", features = ["std"] }
 # Optional: zencodec trait implementations for zen codec ecosystem
 zencodec = { version = ">=0.2.0, <0.3.0", optional = true }
 zenmeta = { version = "0.1.0", optional = true, default-features = false }
@@ -83,28 +83,28 @@ zenpixels = { version = "0.6.0", optional = true }
 garb = { version = "0.3.0", optional = true, default-features = false }
 
 [dev-dependencies]
-dssim = "3.4.0"
-yuv = "0.8.12"
+dssim = "3.5.1"
+yuv = "0.8.23"
 rgb = "0.8.53"
-imgref = "1.12.0"
+imgref = "1.12.3"
 ssimulacra2 = "0.5.1"
 png = "0.18.1"
-proptest = "1.11.0"
+proptest = "1.12.0"
 criterion = "0.8.2"
 jpeg-decoder = "0.3.2"
 zune-jpeg = "0.5.15"
-libc = "0.2.183"
+libc = "0.2.191"
 # Use existing mozjpeg-sys from crates.io for basic FFI validation
 mozjpeg-sys = "2.2.3"
 # High-level mozjpeg wrapper for parity testing
 mozjpeg = "0.10.13"
 # Codec testing infrastructure (provides DSSIM, SSIMULACRA2, Butteraugli metrics, ICC support)
-codec-eval = { git = "https://github.com/imazen/codec-eval", rev = "0ee46bc" }
+codec-eval = "0.3.3"
 # Butteraugli perceptual image quality metric
-butteraugli = "0.9.0"
-chrono = { version = "0.4.44", features = ["serde"] }
-serde = { version = "1.0.228", features = ["derive"] }
-serde_json = "1.0.149"
+butteraugli = "0.10.0"
+chrono = { version = "0.4.46", features = ["serde"] }
+serde = { version = "1.0.230", features = ["derive"] }
+serde_json = "1.0.157"
 
 [[bench]]
 name = "encode"

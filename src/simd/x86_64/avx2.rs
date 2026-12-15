@@ -9,14 +9,14 @@
 //!
 //! All functions require AVX2 support via archmage capability tokens.
 //!
-//! Uses archmage `#[arcane]` macro to generate safe wrappers around
+//! Uses archmage `#[attune(wrap)]` macro to generate safe wrappers around
 //! `#[target_feature]` functions - the token parameter proves CPU support.
 
-// All SIMD functions use #[arcane] for safe target_feature dispatch.
+// All SIMD functions use #[attune(wrap)] for safe target_feature dispatch.
 
 use crate::consts::DCTSIZE2;
 use archmage::X64V3Token;
-use archmage::arcane;
+use archmage::attune;
 use core::arch::x86_64::*;
 use safe_unaligned_simd::x86_64 as mem_sse2;
 
@@ -67,7 +67,7 @@ const FIX_CR_B: i32 = -fix(0.08131);
 // ============================================================================
 
 /// Load 8 contiguous i16 values and sign-extend to 8 i32 values.
-#[arcane]
+#[attune(wrap)]
 #[inline(always)]
 fn load_i16_to_i32(_token: X64V3Token, data: &[i16; 8]) -> __m256i {
     let row_i16 = mem_sse2::_mm_loadu_si128(data);
@@ -75,7 +75,7 @@ fn load_i16_to_i32(_token: X64V3Token, data: &[i16; 8]) -> __m256i {
 }
 
 /// Pack 8 i32 values to 8 i16 values with saturation.
-#[arcane]
+#[attune(wrap)]
 #[inline(always)]
 fn pack_i32_to_i16(_token: X64V3Token, v: __m256i) -> __m128i {
     let lo = _mm256_castsi256_si128(v);
@@ -84,7 +84,7 @@ fn pack_i32_to_i16(_token: X64V3Token, v: __m256i) -> __m128i {
 }
 
 /// Descale with rounding for pass 1 (CONST_BITS - PASS1_BITS = 11).
-#[arcane]
+#[attune(wrap)]
 #[inline(always)]
 fn descale_pass1(_token: X64V3Token, x: __m256i) -> __m256i {
     const N: i32 = CONST_BITS - PASS1_BITS;
@@ -93,7 +93,7 @@ fn descale_pass1(_token: X64V3Token, x: __m256i) -> __m256i {
 }
 
 /// Descale with rounding for pass 2 (CONST_BITS + PASS1_BITS = 15).
-#[arcane]
+#[attune(wrap)]
 #[inline(always)]
 fn descale_pass2(_token: X64V3Token, x: __m256i) -> __m256i {
     const N: i32 = CONST_BITS + PASS1_BITS;
@@ -102,7 +102,7 @@ fn descale_pass2(_token: X64V3Token, x: __m256i) -> __m256i {
 }
 
 /// Descale with rounding for PASS1_BITS = 2.
-#[arcane]
+#[attune(wrap)]
 #[inline(always)]
 fn descale_pass1_bits(_token: X64V3Token, x: __m256i) -> __m256i {
     const N: i32 = PASS1_BITS;
@@ -111,7 +111,7 @@ fn descale_pass1_bits(_token: X64V3Token, x: __m256i) -> __m256i {
 }
 
 /// Transpose 8x8 matrix of i32 values stored in 8 ymm registers.
-#[arcane]
+#[attune(wrap)]
 #[inline(always)]
 fn transpose_8x8_avx2(_token: X64V3Token, rows: &mut [__m256i; 8]) {
     // Phase 1: Interleave 32-bit elements
@@ -146,7 +146,7 @@ fn transpose_8x8_avx2(_token: X64V3Token, rows: &mut [__m256i; 8]) {
 }
 
 /// Perform 1D DCT on 8 rows simultaneously using AVX2.
-#[arcane]
+#[attune(wrap)]
 #[inline(always)]
 fn dct_1d_pass_avx2(_token: X64V3Token, data: &mut [__m256i; 8], pass1: bool) {
     let fix_0_541196100 = _mm256_set1_epi32(FIX_0_541196100);
@@ -259,8 +259,8 @@ fn dct_1d_pass_avx2(_token: X64V3Token, data: &mut [__m256i; 8], pass1: bool) {
 
 /// AVX2-optimized forward DCT on 8x8 block using i32 arithmetic internally.
 ///
-/// Uses archmage `#[arcane]` for safe SIMD - token proves AVX2 is available.
-#[arcane]
+/// Uses archmage `#[attune(wrap)]` for safe SIMD - token proves AVX2 is available.
+#[attune(wrap)]
 pub(crate) fn forward_dct_8x8_i32_avx2_impl(
     token: X64V3Token,
     samples: &[i16; DCTSIZE2],
@@ -340,8 +340,8 @@ pub fn forward_dct_8x8_i32_avx2_intrinsics(
 /// AVX2-optimized RGB to YCbCr conversion.
 ///
 /// Processes 8 pixels at a time using proper SIMD loads (no gather).
-/// Uses archmage `#[arcane]` for safe SIMD - token proves AVX2 is available.
-#[arcane]
+/// Uses archmage `#[attune(wrap)]` for safe SIMD - token proves AVX2 is available.
+#[attune(wrap)]
 fn convert_rgb_to_ycbcr_avx2_inner(
     _token: X64V3Token,
     rgb: &[u8],

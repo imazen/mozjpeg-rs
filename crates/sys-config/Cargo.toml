@@ -14,7 +14,7 @@ name = "sys_config"
 mozjpeg-rs = { path = "../.." }
 # C mozjpeg (vendored, built with cmake/nasm) — the reference implementation.
 mozjpeg-sys = "2.2.3"
-libc = "0.2.183"
+libc = "0.2.191"
 
 [dev-dependencies]
 jpeg-decoder = "0.3.2"
