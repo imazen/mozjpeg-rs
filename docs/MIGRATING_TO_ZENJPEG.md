@@ -182,7 +182,7 @@ before it can emit JPEG bytes. With the optional `zencodec` feature, sequential
 encoding with fixed Huffman tables and no progressive script allows early
 output. Huffman optimization and progressive scans can require full-image work.
 
-zenjpeg 0.9.0 and the **unreleased mozjpeg-rs 0.10 on main** use zencodec 0.2
+zenjpeg 0.9.0 and mozjpeg-rs 0.10 use zencodec 0.2
 and zenpixels 0.6. The published mozjpeg-rs 0.9.2 adapter uses older versions.
 Check the [zenjpeg 0.9.0 README](https://github.com/imazen/zenjpeg/blob/zenjpeg-v0.9.0/zenjpeg/README.md)
 before sharing adapter code.

@@ -7,11 +7,11 @@ links = "mozjpeg"
 publish = false  # Internal test infrastructure only
 
 [dependencies]
-libc = "0.2.189"
+libc = "0.2.191"
 
 [build-dependencies]
 cmake = "0.1.58"
-cc = "1.4.4"
+cc = "1.14.0"
 
 # The FFI comparison test and the trace/quant examples live in this crate rather
 # than in the root crate: they need `sys-local`, and the root crate must not

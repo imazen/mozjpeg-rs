@@ -16,16 +16,16 @@
 //! 3. vpmaddwd for coefficient multiply-accumulate
 //! 4. Direct storage to planar output buffers
 //!
-//! Uses archmage `#[arcane]` macro to generate safe wrappers around
+//! Uses archmage `#[attune(wrap)]` macro to generate safe wrappers around
 //! `#[target_feature]` functions - the token parameter proves CPU support.
 
-// All SIMD functions use #[arcane] for safe target_feature dispatch.
+// All SIMD functions use #[attune(wrap)] for safe target_feature dispatch.
 #![allow(clippy::too_many_lines)]
 
 #[cfg(target_arch = "x86_64")]
 use archmage::X64V3Token;
 #[cfg(target_arch = "x86_64")]
-use archmage::arcane;
+use archmage::attune;
 #[cfg(target_arch = "x86_64")]
 use safe_unaligned_simd::x86_64 as mem_avx;
 #[cfg(target_arch = "x86_64")]
@@ -63,9 +63,9 @@ const fn pack_i16_pair(lo: i32, hi: i32) -> i32 {
 /// Convert RGB to YCbCr using AVX2 intrinsics.
 ///
 /// Processes 32 pixels per iteration for optimal performance.
-/// Uses archmage `#[arcane]` for safe SIMD - token proves AVX2 is available.
+/// Uses archmage `#[attune(wrap)]` for safe SIMD - token proves AVX2 is available.
 #[cfg(target_arch = "x86_64")]
-#[arcane]
+#[attune(wrap)]
 fn convert_rgb_to_ycbcr_avx2_impl(
     _token: X64V3Token,
     rgb: &[u8],

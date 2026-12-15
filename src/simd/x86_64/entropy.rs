@@ -10,12 +10,12 @@
 //!
 //! Reference: libjpeg-turbo/simd/x86_64/jchuff-sse2.asm
 
-// SIMD functions use #[arcane] for safe target_feature dispatch.
+// SIMD functions use #[attune(wrap)] for safe target_feature dispatch.
 
 #[cfg(target_arch = "x86_64")]
 use std::arch::x86_64::*;
 
-use archmage::{X64V3Token, arcane};
+use archmage::{X64V3Token, attune};
 
 use crate::consts::{DCTSIZE2, JPEG_NATURAL_ORDER};
 use crate::huffman::DerivedTable;
@@ -190,9 +190,7 @@ impl SimdEntropyEncoder {
 
     /// Encode a single 8x8 block of DCT coefficients using SIMD.
     ///
-    /// Uses `nested` because default sibling expansion generates bare
-    /// `__arcane_fn()` calls that don't resolve inside impl blocks.
-    #[arcane(nested)]
+    #[attune(wrap, nested)]
     fn encode_block_sse2(
         _token: X64V3Token,
         _self: &mut SimdEntropyEncoder,
@@ -211,7 +209,7 @@ impl SimdEntropyEncoder {
     /// Reorder coefficients to zigzag order with sign handling using SSE2.
     ///
     /// Returns a 64-bit mask where bit `i` is set if `temp[i]` != 0.
-    #[arcane(nested)]
+    #[attune(wrap, nested)]
     fn zigzag_reorder_and_sign_sse2(
         _token: X64V3Token,
         block: &[i16; DCTSIZE2],

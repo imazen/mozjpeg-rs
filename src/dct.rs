@@ -1012,7 +1012,7 @@ pub mod avx2_archmage {
     //! AVX2 SIMD implementation of forward DCT using archmage (DEPRECATED).
     //!
     //! This module uses archmage for safe SIMD operations with capability tokens.
-    //! The `#[arcane]` macro enables safe use of value-based intrinsics.
+    //! The `#[attune(wrap)]` macro enables safe use of value-based intrinsics.
     //!
     //! **Note:** This module is not used by the encoder. It exists for experimentation
     //! with archmage-based safe SIMD patterns. The encoder uses `src/simd/x86_64/avx2.rs`.
@@ -1020,14 +1020,14 @@ pub mod avx2_archmage {
 
     use super::*;
     use archmage::X64V3Token;
-    use archmage::arcane;
+    use archmage::attune;
 
     use safe_unaligned_simd::x86_64 as sse2_mem;
     use safe_unaligned_simd::x86_64 as avx_mem;
 
     /// Load 8 contiguous i16 values and sign-extend to 8 i32 values in a ymm register.
     /// This is the key optimization - uses a single 128-bit load + vpmovsxwd.
-    #[arcane]
+    #[attune(wrap)]
     #[inline(always)]
     fn load_i16_to_i32(_token: X64V3Token, data: &[i16; 8]) -> __m256i {
         let row_i16 = sse2_mem::_mm_loadu_si128(data);
@@ -1035,7 +1035,7 @@ pub mod avx2_archmage {
     }
 
     /// Pack 8 i32 values to 8 i16 values (with saturation).
-    #[arcane]
+    #[attune(wrap)]
     #[inline(always)]
     fn pack_i32_to_i16(_token: X64V3Token, v: __m256i) -> __m128i {
         // Extract low and high 128-bit lanes
@@ -1046,7 +1046,7 @@ pub mod avx2_archmage {
     }
 
     /// Descale with rounding for pass 1 (CONST_BITS - PASS1_BITS = 11).
-    #[arcane]
+    #[attune(wrap)]
     #[inline(always)]
     fn descale_pass1(_token: X64V3Token, x: __m256i) -> __m256i {
         const N: i32 = CONST_BITS - PASS1_BITS; // 11
@@ -1055,7 +1055,7 @@ pub mod avx2_archmage {
     }
 
     /// Descale with rounding for pass 2 (CONST_BITS + PASS1_BITS = 15).
-    #[arcane]
+    #[attune(wrap)]
     #[inline(always)]
     fn descale_pass2(_token: X64V3Token, x: __m256i) -> __m256i {
         const N: i32 = CONST_BITS + PASS1_BITS; // 15
@@ -1064,7 +1064,7 @@ pub mod avx2_archmage {
     }
 
     /// Descale with rounding for PASS1_BITS = 2.
-    #[arcane]
+    #[attune(wrap)]
     #[inline(always)]
     fn descale_pass1_bits(_token: X64V3Token, x: __m256i) -> __m256i {
         const N: i32 = PASS1_BITS; // 2
@@ -1078,7 +1078,7 @@ pub mod avx2_archmage {
     /// This should generate much better assembly than the portable SIMD version.
     ///
     /// The token proves AVX2 is available. Memory operations use safe archmage wrappers.
-    #[arcane]
+    #[attune(wrap)]
     pub fn forward_dct_8x8_i32(
         token: X64V3Token,
         samples: &[i16; DCTSIZE2],
@@ -1135,7 +1135,7 @@ pub mod avx2_archmage {
 
     /// Transpose 8x8 matrix of i32 values stored in 8 ymm registers.
     /// Uses AVX2 unpack and permute instructions.
-    #[arcane]
+    #[attune(wrap)]
     #[inline(always)]
     fn transpose_8x8_avx2(token: X64V3Token, rows: &mut [__m256i; 8]) {
         // Phase 1: Interleave 32-bit elements
@@ -1171,7 +1171,7 @@ pub mod avx2_archmage {
     }
 
     /// Perform 1D DCT on 8 rows simultaneously using AVX2.
-    #[arcane]
+    #[attune(wrap)]
     #[inline(always)]
     fn dct_1d_pass_avx2(token: X64V3Token, data: &mut [__m256i; 8], pass1: bool) {
         // Load constants
@@ -1333,7 +1333,7 @@ pub mod avx2_archmage {
     /// Test: `cargo run --release --example synth_dct_overflow`.
     ///
     /// The token proves AVX2 is available. Memory operations use safe archmage wrappers.
-    #[arcane]
+    #[attune(wrap)]
     pub fn forward_dct_8x8_i16(
         token: X64V3Token,
         samples: &[i16; DCTSIZE2],
@@ -1398,7 +1398,7 @@ pub mod avx2_archmage {
     }
 
     /// 8x8x16-bit matrix transpose - exact translation of libjpeg-turbo's dotranspose macro
-    #[arcane]
+    #[attune(wrap)]
     #[inline(always)]
     fn dotranspose(
         token: X64V3Token,
@@ -1430,7 +1430,7 @@ pub mod avx2_archmage {
     }
 
     /// 1D DCT pass - exact translation of libjpeg-turbo's dodct macro
-    #[arcane]
+    #[attune(wrap)]
     #[inline(always)]
     fn dodct(
         token: X64V3Token,
