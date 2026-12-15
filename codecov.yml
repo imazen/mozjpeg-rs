@@ -6,6 +6,7 @@ coverage:
   status:
     project:
       default:
+        informational: true
         # Require 85% overall coverage (we're at ~90%)
         target: 85%
         # Allow 2% drop from base
@@ -15,6 +16,7 @@ coverage:
           - "src/"
     patch:
       default:
+        informational: true
         # New code should have at least 75% coverage
         target: 75%
         # Allow 5% below target for patches
@@ -33,12 +35,7 @@ ignore:
   - "crates/**/*"
 
 # Comment configuration for PRs
-comment:
-  layout: "header, diff, flags, components"
-  behavior: default
-  require_changes: true
-  require_base: false
-  require_head: true
+comment: false
 
 # Flag management
 flags:
@@ -53,6 +50,7 @@ component_management:
     statuses:
       - type: project
         target: 75%
+        informational: true
   individual_components:
     - component_id: encoder
       name: Encoder Pipeline

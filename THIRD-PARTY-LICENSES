@@ -1,6 +1,6 @@
 # Third-Party Licenses
 
-mozjpeg-oxide is a Rust port of Mozilla's mozjpeg. This file documents
+mozjpeg-rs is a Rust port of Mozilla's mozjpeg. This file documents
 the licenses of upstream projects.
 
 ## mozjpeg

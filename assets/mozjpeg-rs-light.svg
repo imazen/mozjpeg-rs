@@ -1,0 +1,70 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 635 44" width="635" height="44" role="img">
+  <title>mozjpeg-rs — IMAZEN SUPPORT TIER 3 · BEST-EFFORT | UNSAFE FORBIDDEN 100% SAFE RUST | SEMVER API EVOLVING | LINUX/MAC/WIN X86/ARM | BSD-3-CLAUSE</title>
+  <style>
+    .compact-layout { display: none; }
+    @media (max-width: 540px) {
+      .wide-layout { display: none; }
+      .compact-layout { display: inline; }
+    }
+  </style>
+  <g class="wide-layout">
+  <defs>
+    <clipPath id="pclip"><rect x="0" y="0" width="635" height="44" rx="5" ry="5"/></clipPath>
+    <pattern id="pHatch" width="7" height="7" patternUnits="userSpaceOnUse" patternTransform="rotate(35)">
+      <line x1="0" y1="0" x2="0" y2="7" stroke="#ffffff" stroke-opacity="0.09" stroke-width="2.2"/>
+    </pattern>
+  </defs>
+  <g clip-path="url(#pclip)" font-family="-apple-system,BlinkMacSystemFont,'Segoe UI',Helvetica,Arial,sans-serif">
+    <rect x="0" y="0" width="635" height="44" fill="#f8fafc"/>
+    <polygon points="10.0,0 14.0,0 3.0,44 1.0,44" fill="#64748b"/>
+    <polygon points="20.0,0 24.0,0 8.0,44 6.0,44" fill="#94a3b8"/>
+    <polygon points="30.8,0 35.0,0 13.5,44 11.4,44" fill="#818cf8"/>
+    <polygon points="39.0,0 207.0,0 193.0,44 18.0,44" fill="#f1f5f9"/>
+    <text x="114.2" y="15.5" fill="#334155" font-size="8.3" font-weight="700" text-anchor="middle" letter-spacing="0.75">IMAZEN SUPPORT</text>
+    <text x="114.2" y="33.0" fill="#334155" font-size="11.2" font-weight="700" text-anchor="middle" letter-spacing="0.2">TIER 3 · BEST-EFFORT</text>
+    <polygon points="209.5,0 337.5,0 323.5,44 195.5,44" fill="#e0f2fe"/>
+    <text x="266.5" y="15.5" fill="#0c4a6e" font-size="8.3" font-weight="700" text-anchor="middle" letter-spacing="0.75">UNSAFE FORBIDDEN</text>
+    <text x="266.5" y="33.0" fill="#0c4a6e" font-size="11.2" font-weight="700" text-anchor="middle" letter-spacing="0.2">100% SAFE RUST</text>
+    <polygon points="340.0,0 423.0,0 409.0,44 326.0,44" fill="#e0e7ff"/>
+    <text x="374.5" y="15.5" fill="#312e81" font-size="8.3" font-weight="700" text-anchor="middle" letter-spacing="0.75">SEMVER API</text>
+    <text x="374.5" y="33.0" fill="#312e81" font-size="11.2" font-weight="700" text-anchor="middle" letter-spacing="0.2">EVOLVING</text>
+    <polygon points="425.5,0 527.5,0 513.5,44 411.5,44" fill="#eff6ff"/>
+    <text x="469.5" y="15.5" fill="#1e3a8a" font-size="8.3" font-weight="700" text-anchor="middle" letter-spacing="0.75">LINUX/MAC/WIN</text>
+    <text x="469.5" y="33.0" fill="#0f172a" font-size="11.2" font-weight="700" text-anchor="middle" letter-spacing="0.2">X86/ARM</text>
+    <polygon points="530.0,0 635.0,0 635.0,44 516.0,44" fill="#eff6ff"/>
+    <text x="579.0" y="15.5" fill="#64748b" font-size="8.3" font-weight="700" text-anchor="middle" letter-spacing="0.75">LICENSE</text>
+    <text x="579.0" y="33.0" fill="#1d4ed8" font-size="11.2" font-weight="700" text-anchor="middle" letter-spacing="0.2">BSD-3-CLAUSE</text>
+    <rect x="0.5" y="0.5" width="634" height="43" rx="4.5" fill="none" stroke="#cbd5e1" stroke-width="1"/>
+  </g>
+  </g>
+  <svg class="compact-layout" width="635" height="44" viewBox="0 0 662 44" preserveAspectRatio="none">
+  <defs>
+    <clipPath id="cclip"><rect x="0" y="0" width="662" height="44" rx="5" ry="5"/></clipPath>
+    <pattern id="cHatch" width="7" height="7" patternUnits="userSpaceOnUse" patternTransform="rotate(35)">
+      <line x1="0" y1="0" x2="0" y2="7" stroke="#ffffff" stroke-opacity="0.09" stroke-width="2.2"/>
+    </pattern>
+  </defs>
+  <g clip-path="url(#cclip)" font-family="-apple-system,BlinkMacSystemFont,'Segoe UI',Helvetica,Arial,sans-serif">
+    <rect x="0" y="0" width="662" height="44" fill="#f8fafc"/>
+    <polygon points="10.0,0 14.0,0 3.0,44 1.0,44" fill="#64748b"/>
+    <polygon points="20.0,0 24.0,0 8.0,44 6.0,44" fill="#94a3b8"/>
+    <polygon points="30.8,0 35.0,0 13.5,44 11.4,44" fill="#818cf8"/>
+    <polygon points="39.0,0 218.0,0 206.0,44 18.0,44" fill="#f1f5f9"/>
+    <text x="120.2" y="15.5" fill="#334155" font-size="9.5" font-weight="700" text-anchor="middle" letter-spacing="0.35">IMAZEN SUPPORT</text>
+    <text x="120.2" y="33.0" fill="#334155" font-size="12.6" font-weight="700" text-anchor="middle" letter-spacing="0.1">TIER 3 · BEST-EFFORT</text>
+    <polygon points="220.0,0 356.0,0 344.0,44 208.0,44" fill="#e0f2fe"/>
+    <text x="282.0" y="15.5" fill="#0c4a6e" font-size="9.5" font-weight="700" text-anchor="middle" letter-spacing="0.35">UNSAFE FORBIDDEN</text>
+    <text x="282.0" y="33.0" fill="#0c4a6e" font-size="12.6" font-weight="700" text-anchor="middle" letter-spacing="0.1">100% SAFE RUST</text>
+    <polygon points="358.0,0 442.0,0 430.0,44 346.0,44" fill="#e0e7ff"/>
+    <text x="394.0" y="15.5" fill="#312e81" font-size="9.5" font-weight="700" text-anchor="middle" letter-spacing="0.35">SEMVER API</text>
+    <text x="394.0" y="33.0" fill="#312e81" font-size="12.6" font-weight="700" text-anchor="middle" letter-spacing="0.1">EVOLVING</text>
+    <polygon points="444.0,0 547.0,0 535.0,44 432.0,44" fill="#eff6ff"/>
+    <text x="489.5" y="15.5" fill="#1e3a8a" font-size="9.5" font-weight="700" text-anchor="middle" letter-spacing="0.35">LINUX/MAC/WIN</text>
+    <text x="489.5" y="33.0" fill="#0f172a" font-size="12.6" font-weight="700" text-anchor="middle" letter-spacing="0.1">X86/ARM</text>
+    <polygon points="549.0,0 662.0,0 662.0,44 537.0,44" fill="#eff6ff"/>
+    <text x="602.5" y="15.5" fill="#64748b" font-size="9.5" font-weight="700" text-anchor="middle" letter-spacing="0.35">LICENSE</text>
+    <text x="602.5" y="33.0" fill="#1d4ed8" font-size="12.6" font-weight="700" text-anchor="middle" letter-spacing="0.1">BSD-3-CLAUSE</text>
+    <rect x="0.5" y="0.5" width="661" height="43" rx="4.5" fill="none" stroke="#cbd5e1" stroke-width="1"/>
+  </g>
+  </svg>
+</svg>
