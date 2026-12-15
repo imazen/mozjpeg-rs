@@ -19,6 +19,7 @@ concurrency:
 
 jobs:
   test:
+    if: github.repository_owner == 'imazen'
     name: Test ${{ matrix.os }} (${{ matrix.arch }})
     runs-on: ${{ matrix.runner }}
     strategy:
@@ -33,14 +34,10 @@ jobs:
           - os: Linux
             arch: arm64
             runner: ubuntu-24.04-arm
-          # macOS x64 (Intel)
-          - os: macOS
-            arch: x64
-            runner: macos-26-intel
           # macOS ARM64 (Apple Silicon)
           - os: macOS
             arch: arm64
-            runner: macos-14
+            runner: macos-latest
           # Windows x64
           - os: Windows
             arch: x64
@@ -110,6 +107,7 @@ jobs:
   # features; the zencodec adapter, imgref integration, and SIMD-intrinsics
   # paths would otherwise only be compiled locally.
   test-features:
+    if: github.repository_owner == 'imazen'
     name: Features (${{ matrix.name }})
     runs-on: ubuntu-latest
     strategy:
@@ -149,6 +147,7 @@ jobs:
   # Public-API snapshot freshness (docs/public-api/, via zenutils-apidoc).
   # Regenerate with `just api-doc` after intentional API changes.
   api-doc:
+    if: github.repository_owner == 'imazen'
     name: API Doc Check
     runs-on: ubuntu-latest
     steps:
@@ -164,6 +163,7 @@ jobs:
 
   # Tests requiring local mozjpeg source with test exports
   test-ffi-local:
+    if: github.repository_owner == 'imazen'
     name: Test FFI Comparison (Local mozjpeg)
     runs-on: ubuntu-latest
 
@@ -221,6 +221,7 @@ jobs:
 
   # Documentation build
   docs:
+    if: github.repository_owner == 'imazen'
     name: Documentation
     runs-on: ubuntu-latest
     steps:
@@ -238,6 +239,7 @@ jobs:
 
   # Minimum supported Rust version check
   msrv:
+    if: github.repository_owner == 'imazen'
     name: MSRV (1.89.0)
     runs-on: ubuntu-latest
     steps:
@@ -247,11 +249,18 @@ jobs:
         uses: dtolnay/rust-toolchain@1.89.0
 
       - name: Build with MSRV
-        # Only build main crate - dev dependencies may require newer Rust
-        run: cargo build -p mozjpeg-rs
+        # The optional png feature uses zenpng, which requires Rust 1.93.
+        run: cargo build -p mozjpeg-rs --features "zencodec simd-intrinsics"
+
+      - name: Install Rust for PNG support
+        uses: dtolnay/rust-toolchain@1.93.0
+
+      - name: Build with PNG at its MSRV
+        run: cargo build -p mozjpeg-rs --all-features
 
   # Code coverage
   coverage:
+    if: github.repository_owner == 'imazen'
     name: Code Coverage
     runs-on: ubuntu-latest
     steps:
@@ -281,6 +290,8 @@ jobs:
         # Exclude ffi_comparison (requires local mozjpeg) and slow benchmark tests
         run: |
           cargo llvm-cov -p mozjpeg-rs \
+            --features "zencodec png" \
+            --no-report \
             --lib \
             --test codec_comparison \
             --test encode_tests \
@@ -291,8 +302,9 @@ jobs:
             --test pixel_diff_analysis \
             --test edge_padding \
             --test edge_cropping \
-            --test block_comparison \
-            --lcov --output-path lcov.info
+            --test block_comparison
+          cargo llvm-cov -p mozjpeg-rs --no-default-features --lib --no-report
+          cargo llvm-cov report --lcov --output-path lcov.info
 
       - name: Upload coverage to Codecov
         uses: codecov/codecov-action@v7
@@ -307,6 +319,7 @@ jobs:
   # the cross Docker image lacks nasm/cmake. If integration tests are needed,
   # the cross Docker images would need to be customized with those build tools.
   test-cross:
+    if: github.repository_owner == 'imazen'
     name: Cross (${{ matrix.target }})
     runs-on: ubuntu-latest
     strategy:
@@ -342,9 +355,9 @@ jobs:
 
 
   # WASM build check - mozjpeg-rs is pure Rust (no C FFI in default features),
-  # so it should compile for wasm32. Dependencies (wide, multiversion, archmage)
-  # have varying WASM support, so this is continue-on-error until fully validated.
+  # so it should compile for wasm32. This check is experimental.
   test-wasm:
+    if: github.repository_owner == 'imazen'
     name: WASM Build Check
     runs-on: ubuntu-latest
     continue-on-error: true
@@ -363,8 +376,9 @@ jobs:
           RUSTFLAGS: "-C target-feature=+simd128"
         run: cargo build -p mozjpeg-rs --target wasm32-wasip1
 
-  # Publish dry-run (only on PRs, to catch packaging issues early)
+  # Build the package as downstream Cargo users receive it.
   publish-check:
+    if: github.repository_owner == 'imazen'
     name: Publish Check
     runs-on: ubuntu-latest
     steps:
@@ -374,4 +388,4 @@ jobs:
         uses: dtolnay/rust-toolchain@stable
 
       - name: Check packaging
-        run: cargo publish --dry-run
+        run: cargo package -p mozjpeg-rs

@@ -16,7 +16,7 @@
 
 use std::io::Write;
 
-use wide::i16x8;
+use archmage::prelude::{attune, attuned};
 
 use crate::bitstream::BitWriter;
 use crate::consts::{DCTSIZE2, JPEG_NATURAL_ORDER};
@@ -62,26 +62,34 @@ pub fn jpeg_nbits_nonzero(value: u16) -> u8 {
 /// to process 8 coefficients at a time.
 #[inline]
 fn build_nonzero_mask(coeffs: &[i16; DCTSIZE2]) -> u64 {
-    let zero = i16x8::ZERO;
+    attuned!(nonzero_mask(coeffs))
+}
+
+#[attune(_*_t, define(i16x8))]
+fn nonzero_mask(token: Token, coeffs: &[i16; DCTSIZE2]) -> u64 {
+    let zero = i16x8::splat_t(token, 0);
     let mut nonzero_mask: u64 = 0;
 
     // Process 8 coefficients at a time (8 chunks of 8 = 64 total)
     for chunk in 0..8 {
         let start = chunk * 8;
-        let v = i16x8::new([
-            coeffs[start],
-            coeffs[start + 1],
-            coeffs[start + 2],
-            coeffs[start + 3],
-            coeffs[start + 4],
-            coeffs[start + 5],
-            coeffs[start + 6],
-            coeffs[start + 7],
-        ]);
+        let v = i16x8::from_array_t(
+            token,
+            [
+                coeffs[start],
+                coeffs[start + 1],
+                coeffs[start + 2],
+                coeffs[start + 3],
+                coeffs[start + 4],
+                coeffs[start + 5],
+                coeffs[start + 6],
+                coeffs[start + 7],
+            ],
+        );
         // simd_eq returns all 1s (-1) for equal, 0 for not equal
         let is_zero = v.simd_eq(zero);
-        // to_bitmask extracts the sign bit of each lane
-        let zero_bits = is_zero.to_bitmask() as u8;
+        // bitmask extracts the sign bit of each lane
+        let zero_bits = is_zero.bitmask() as u8;
         let nonzero_bits = !zero_bits;
         nonzero_mask |= (nonzero_bits as u64) << start;
     }

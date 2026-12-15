@@ -20,9 +20,9 @@
 //! The precision difference is ±1 level, which is invisible after JPEG
 //! quantization (which loses 2-4+ levels at Q85).
 //!
-//! Without `fast-yuv`, uses the `wide` crate for portable SIMD (i32x8).
+//! Without `fast-yuv`, uses `magetypes` for portable SIMD.
 
-use wide::i32x8;
+use archmage::prelude::{attune, attuned};
 
 /// Fixed-point precision bits (16 bits gives ~4 decimal digits precision)
 const SCALEBITS: i32 = 16;
@@ -110,7 +110,7 @@ pub fn rgb_to_gray(r: u8, g: u8, b: u8) -> u8 {
 ///
 /// With the `fast-yuv` feature (default), this uses the `zenyuv` crate for
 /// SIMD-accelerated RGB→YCbCr conversion (AVX2/NEON/WASM SIMD128 + scalar).
-/// Without `fast-yuv`, uses the `wide` crate for portable SIMD (i32x8).
+/// Without `fast-yuv`, uses `magetypes` for portable SIMD.
 ///
 /// # Arguments
 /// * `rgb` - Input RGB data (3 bytes per pixel: R, G, B)
@@ -167,23 +167,39 @@ pub fn convert_rgb_to_ycbcr(
     debug_assert_eq!(cb_out.len(), width * height);
     debug_assert_eq!(cr_out.len(), width * height);
 
-    let num_pixels = width * height;
+    attuned!(rgb_to_ycbcr_simd(
+        rgb,
+        y_out,
+        cb_out,
+        cr_out,
+        width * height
+    ));
+}
 
-    // AVX2 path: Process 8 pixels at a time using i32x8
-    // This uses native AVX2 instructions when available via the `wide` crate
-    let fix_y_r_8 = i32x8::splat(FIX_0_29900);
-    let fix_y_g_8 = i32x8::splat(FIX_0_58700);
-    let fix_y_b_8 = i32x8::splat(FIX_0_11400);
-    let fix_cb_r_8 = i32x8::splat(-FIX_0_16874);
-    let fix_cb_g_8 = i32x8::splat(-FIX_0_33126);
-    let fix_cb_b_8 = i32x8::splat(FIX_0_50000);
-    let fix_cr_r_8 = i32x8::splat(FIX_0_50000);
-    let fix_cr_g_8 = i32x8::splat(-FIX_0_41869);
-    let fix_cr_b_8 = i32x8::splat(-FIX_0_08131);
-    let half_8 = i32x8::splat(ONE_HALF);
-    let center_8 = i32x8::splat(CBCR_CENTER);
-    let zero_8 = i32x8::splat(0);
-    let max_val_8 = i32x8::splat(255);
+#[cfg(not(feature = "fast-yuv"))]
+#[attune(_*_t, define(i32x8))]
+fn rgb_to_ycbcr_simd(
+    token: Token,
+    rgb: &[u8],
+    y_out: &mut [u8],
+    cb_out: &mut [u8],
+    cr_out: &mut [u8],
+    num_pixels: usize,
+) {
+    // Process 8 pixels at a time.
+    let fix_y_r_8 = i32x8::splat_t(token, FIX_0_29900);
+    let fix_y_g_8 = i32x8::splat_t(token, FIX_0_58700);
+    let fix_y_b_8 = i32x8::splat_t(token, FIX_0_11400);
+    let fix_cb_r_8 = i32x8::splat_t(token, -FIX_0_16874);
+    let fix_cb_g_8 = i32x8::splat_t(token, -FIX_0_33126);
+    let fix_cb_b_8 = i32x8::splat_t(token, FIX_0_50000);
+    let fix_cr_r_8 = i32x8::splat_t(token, FIX_0_50000);
+    let fix_cr_g_8 = i32x8::splat_t(token, -FIX_0_41869);
+    let fix_cr_b_8 = i32x8::splat_t(token, -FIX_0_08131);
+    let half_8 = i32x8::splat_t(token, ONE_HALF);
+    let center_8 = i32x8::splat_t(token, CBCR_CENTER);
+    let zero_8 = i32x8::splat_t(token, 0);
+    let max_val_8 = i32x8::splat_t(token, 255);
 
     // Process 8 pixels at a time
     let chunks_8 = num_pixels / 8;
@@ -192,79 +208,40 @@ pub fn convert_rgb_to_ycbcr(
         let rgb_base = base * 3;
 
         // Gather RGB values from interleaved format (8 pixels = 24 bytes)
-        let r = i32x8::new([
-            rgb[rgb_base] as i32,
-            rgb[rgb_base + 3] as i32,
-            rgb[rgb_base + 6] as i32,
-            rgb[rgb_base + 9] as i32,
-            rgb[rgb_base + 12] as i32,
-            rgb[rgb_base + 15] as i32,
-            rgb[rgb_base + 18] as i32,
-            rgb[rgb_base + 21] as i32,
-        ]);
-        let g = i32x8::new([
-            rgb[rgb_base + 1] as i32,
-            rgb[rgb_base + 4] as i32,
-            rgb[rgb_base + 7] as i32,
-            rgb[rgb_base + 10] as i32,
-            rgb[rgb_base + 13] as i32,
-            rgb[rgb_base + 16] as i32,
-            rgb[rgb_base + 19] as i32,
-            rgb[rgb_base + 22] as i32,
-        ]);
-        let b = i32x8::new([
-            rgb[rgb_base + 2] as i32,
-            rgb[rgb_base + 5] as i32,
-            rgb[rgb_base + 8] as i32,
-            rgb[rgb_base + 11] as i32,
-            rgb[rgb_base + 14] as i32,
-            rgb[rgb_base + 17] as i32,
-            rgb[rgb_base + 20] as i32,
-            rgb[rgb_base + 23] as i32,
-        ]);
+        let r = i32x8::from_array_t(
+            token,
+            core::array::from_fn(|lane| i32::from(rgb[rgb_base + lane * 3])),
+        );
+        let g = i32x8::from_array_t(
+            token,
+            core::array::from_fn(|lane| i32::from(rgb[rgb_base + lane * 3 + 1])),
+        );
+        let b = i32x8::from_array_t(
+            token,
+            core::array::from_fn(|lane| i32::from(rgb[rgb_base + lane * 3 + 2])),
+        );
 
         // Y = 0.29900 * R + 0.58700 * G + 0.11400 * B
-        let y = (fix_y_r_8 * r + fix_y_g_8 * g + fix_y_b_8 * b + half_8) >> SCALEBITS;
+        let y = (fix_y_r_8 * r + fix_y_g_8 * g + fix_y_b_8 * b + half_8)
+            .shr_arithmetic_const::<SCALEBITS>();
         let y = y.max(zero_8).min(max_val_8);
 
         // Cb = -0.16874 * R - 0.33126 * G + 0.50000 * B + 128
-        let cb =
-            ((fix_cb_r_8 * r + fix_cb_g_8 * g + fix_cb_b_8 * b + half_8) >> SCALEBITS) + center_8;
+        let cb = (fix_cb_r_8 * r + fix_cb_g_8 * g + fix_cb_b_8 * b + half_8)
+            .shr_arithmetic_const::<SCALEBITS>()
+            + center_8;
         let cb = cb.max(zero_8).min(max_val_8);
 
         // Cr = 0.50000 * R - 0.41869 * G - 0.08131 * B + 128
-        let cr =
-            ((fix_cr_r_8 * r + fix_cr_g_8 * g + fix_cr_b_8 * b + half_8) >> SCALEBITS) + center_8;
+        let cr = (fix_cr_r_8 * r + fix_cr_g_8 * g + fix_cr_b_8 * b + half_8)
+            .shr_arithmetic_const::<SCALEBITS>()
+            + center_8;
         let cr = cr.max(zero_8).min(max_val_8);
 
         // Store results
-        let y_arr = y.to_array();
-        let cb_arr = cb.to_array();
-        let cr_arr = cr.to_array();
-        y_out[base] = y_arr[0] as u8;
-        y_out[base + 1] = y_arr[1] as u8;
-        y_out[base + 2] = y_arr[2] as u8;
-        y_out[base + 3] = y_arr[3] as u8;
-        y_out[base + 4] = y_arr[4] as u8;
-        y_out[base + 5] = y_arr[5] as u8;
-        y_out[base + 6] = y_arr[6] as u8;
-        y_out[base + 7] = y_arr[7] as u8;
-        cb_out[base] = cb_arr[0] as u8;
-        cb_out[base + 1] = cb_arr[1] as u8;
-        cb_out[base + 2] = cb_arr[2] as u8;
-        cb_out[base + 3] = cb_arr[3] as u8;
-        cb_out[base + 4] = cb_arr[4] as u8;
-        cb_out[base + 5] = cb_arr[5] as u8;
-        cb_out[base + 6] = cb_arr[6] as u8;
-        cb_out[base + 7] = cb_arr[7] as u8;
-        cr_out[base] = cr_arr[0] as u8;
-        cr_out[base + 1] = cr_arr[1] as u8;
-        cr_out[base + 2] = cr_arr[2] as u8;
-        cr_out[base + 3] = cr_arr[3] as u8;
-        cr_out[base + 4] = cr_arr[4] as u8;
-        cr_out[base + 5] = cr_arr[5] as u8;
-        cr_out[base + 6] = cr_arr[6] as u8;
-        cr_out[base + 7] = cr_arr[7] as u8;
+        y_out[base..base + 8].copy_from_slice(&y.to_array().map(|value| value as u8));
+        cb_out[base..base + 8].copy_from_slice(&cb.to_array().map(|value| value as u8));
+        cr_out[base..base + 8].copy_from_slice(&cr.to_array().map(|value| value as u8));
     }
 
     // Handle remaining pixels with scalar code
@@ -293,13 +270,16 @@ pub fn convert_rgb_to_gray(rgb: &[u8], gray_out: &mut [u8], width: usize, height
     debug_assert_eq!(rgb.len(), width * height * 3);
     debug_assert_eq!(gray_out.len(), width * height);
 
-    let num_pixels = width * height;
+    attuned!(rgb_to_gray_simd(rgb, gray_out, width * height));
+}
 
-    // AVX2 SIMD constants for Y calculation (8 pixels at a time)
-    let fix_y_r = i32x8::splat(FIX_0_29900);
-    let fix_y_g = i32x8::splat(FIX_0_58700);
-    let fix_y_b = i32x8::splat(FIX_0_11400);
-    let half = i32x8::splat(ONE_HALF);
+#[attune(_*_t, define(i32x8))]
+fn rgb_to_gray_simd(token: Token, rgb: &[u8], gray_out: &mut [u8], num_pixels: usize) {
+    // SIMD constants for Y calculation.
+    let fix_y_r = i32x8::splat_t(token, FIX_0_29900);
+    let fix_y_g = i32x8::splat_t(token, FIX_0_58700);
+    let fix_y_b = i32x8::splat_t(token, FIX_0_11400);
+    let half = i32x8::splat_t(token, ONE_HALF);
 
     // Process 8 pixels at a time
     let chunks = num_pixels / 8;
@@ -308,49 +288,24 @@ pub fn convert_rgb_to_gray(rgb: &[u8], gray_out: &mut [u8], width: usize, height
         let rgb_base = base * 3;
 
         // Gather RGB values from interleaved format
-        let r = i32x8::new([
-            rgb[rgb_base] as i32,
-            rgb[rgb_base + 3] as i32,
-            rgb[rgb_base + 6] as i32,
-            rgb[rgb_base + 9] as i32,
-            rgb[rgb_base + 12] as i32,
-            rgb[rgb_base + 15] as i32,
-            rgb[rgb_base + 18] as i32,
-            rgb[rgb_base + 21] as i32,
-        ]);
-        let g = i32x8::new([
-            rgb[rgb_base + 1] as i32,
-            rgb[rgb_base + 4] as i32,
-            rgb[rgb_base + 7] as i32,
-            rgb[rgb_base + 10] as i32,
-            rgb[rgb_base + 13] as i32,
-            rgb[rgb_base + 16] as i32,
-            rgb[rgb_base + 19] as i32,
-            rgb[rgb_base + 22] as i32,
-        ]);
-        let b = i32x8::new([
-            rgb[rgb_base + 2] as i32,
-            rgb[rgb_base + 5] as i32,
-            rgb[rgb_base + 8] as i32,
-            rgb[rgb_base + 11] as i32,
-            rgb[rgb_base + 14] as i32,
-            rgb[rgb_base + 17] as i32,
-            rgb[rgb_base + 20] as i32,
-            rgb[rgb_base + 23] as i32,
-        ]);
+        let r = i32x8::from_array_t(
+            token,
+            core::array::from_fn(|lane| i32::from(rgb[rgb_base + lane * 3])),
+        );
+        let g = i32x8::from_array_t(
+            token,
+            core::array::from_fn(|lane| i32::from(rgb[rgb_base + lane * 3 + 1])),
+        );
+        let b = i32x8::from_array_t(
+            token,
+            core::array::from_fn(|lane| i32::from(rgb[rgb_base + lane * 3 + 2])),
+        );
 
         // Y = 0.29900 * R + 0.58700 * G + 0.11400 * B
-        let y = (fix_y_r * r + fix_y_g * g + fix_y_b * b + half) >> SCALEBITS;
-        let y_arr = y.to_array();
+        let y =
+            (fix_y_r * r + fix_y_g * g + fix_y_b * b + half).shr_arithmetic_const::<SCALEBITS>();
 
-        gray_out[base] = y_arr[0] as u8;
-        gray_out[base + 1] = y_arr[1] as u8;
-        gray_out[base + 2] = y_arr[2] as u8;
-        gray_out[base + 3] = y_arr[3] as u8;
-        gray_out[base + 4] = y_arr[4] as u8;
-        gray_out[base + 5] = y_arr[5] as u8;
-        gray_out[base + 6] = y_arr[6] as u8;
-        gray_out[base + 7] = y_arr[7] as u8;
+        gray_out[base..base + 8].copy_from_slice(&y.to_array().map(|value| value as u8));
     }
 
     // Handle remaining pixels
