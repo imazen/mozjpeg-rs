@@ -8,15 +8,15 @@ repository = "https://github.com/imazen/mozjpeg-rs"
 description = "Pure Rust JPEG encoder based on Mozilla's mozjpeg with trellis quantization"
 homepage = "https://github.com/imazen/mozjpeg-rs"
 documentation = "https://docs.rs/mozjpeg-rs"
-readme = "README.md"
+readme = "README.crates.md"
 keywords = ["jpeg", "encoder", "mozjpeg", "compression", "image"]
 categories = ["encoding", "multimedia::images"]
 include = [
     "/src/**",
-    "/examples/**",
-    "/README.md",
+    "/README.crates.md",
     "/CHANGELOG.md",
     "/LICENSE*",
+    "/THIRD-PARTY-LICENSES",
 ]
 
 [package.metadata.docs.rs]
