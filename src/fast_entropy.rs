@@ -10,7 +10,7 @@
 //! The encoder uses SIMD to build a 64-bit mask of non-zero coefficients,
 //! enabling fast iteration through only the non-zero AC coefficients.
 
-use wide::i16x8;
+use archmage::prelude::{attune, attuned};
 
 use crate::consts::{DCTSIZE2, JPEG_NATURAL_ORDER};
 use crate::huffman::DerivedTable;
@@ -281,25 +281,33 @@ fn additional_bits(value: i16, nbits: u8) -> u16 {
 /// This allows using tzcnt to find the next non-zero in zigzag order.
 #[inline(always)]
 fn build_nonzero_mask_zigzag(coeffs: &[i16; DCTSIZE2]) -> u64 {
-    let zero = i16x8::ZERO;
+    attuned!(nonzero_mask_zigzag(coeffs))
+}
+
+#[attune(_*_t, define(i16x8))]
+fn nonzero_mask_zigzag(token: Token, coeffs: &[i16; DCTSIZE2]) -> u64 {
+    let zero = i16x8::splat_t(token, 0);
     let mut nonzero_mask: u64 = 0;
 
     // Process 8 zigzag positions at a time
     for chunk in 0..8 {
         let base = chunk * 8;
         // Load coefficients in zigzag order
-        let v = i16x8::new([
-            coeffs[JPEG_NATURAL_ORDER[base]],
-            coeffs[JPEG_NATURAL_ORDER[base + 1]],
-            coeffs[JPEG_NATURAL_ORDER[base + 2]],
-            coeffs[JPEG_NATURAL_ORDER[base + 3]],
-            coeffs[JPEG_NATURAL_ORDER[base + 4]],
-            coeffs[JPEG_NATURAL_ORDER[base + 5]],
-            coeffs[JPEG_NATURAL_ORDER[base + 6]],
-            coeffs[JPEG_NATURAL_ORDER[base + 7]],
-        ]);
+        let v = i16x8::from_array_t(
+            token,
+            [
+                coeffs[JPEG_NATURAL_ORDER[base]],
+                coeffs[JPEG_NATURAL_ORDER[base + 1]],
+                coeffs[JPEG_NATURAL_ORDER[base + 2]],
+                coeffs[JPEG_NATURAL_ORDER[base + 3]],
+                coeffs[JPEG_NATURAL_ORDER[base + 4]],
+                coeffs[JPEG_NATURAL_ORDER[base + 5]],
+                coeffs[JPEG_NATURAL_ORDER[base + 6]],
+                coeffs[JPEG_NATURAL_ORDER[base + 7]],
+            ],
+        );
         let is_zero = v.simd_eq(zero);
-        let zero_bits = is_zero.to_bitmask() as u8;
+        let zero_bits = is_zero.bitmask() as u8;
         let nonzero_bits = !zero_bits;
         nonzero_mask |= (nonzero_bits as u64) << base;
     }
@@ -578,6 +586,15 @@ mod tests {
         assert!(!has_byte_0xff_u32(0x01020304));
         assert!(has_byte_0xff_u32(0xFF020304));
         assert!(has_byte_0xff_u32(0x0102FF04));
+    }
+
+    #[test]
+    fn zigzag_mask_sets_each_coefficient_bit() {
+        for (index, &natural) in JPEG_NATURAL_ORDER.iter().take(DCTSIZE2).enumerate() {
+            let mut block = [0; DCTSIZE2];
+            block[natural] = if index % 2 == 0 { i16::MIN } else { i16::MAX };
+            assert_eq!(build_nonzero_mask_zigzag(&block), 1 << index);
+        }
     }
 
     #[test]

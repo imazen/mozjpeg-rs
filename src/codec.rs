@@ -526,10 +526,11 @@ impl MozjpegEncoder {
     fn encode_strided_rgba_view(
         &self,
         enc: &crate::Encoder,
-        pixels: &PixelView<'_>,
+        src: &[u8],
+        src_stride: usize,
+        width: u32,
+        height: u32,
     ) -> Result<Vec<u8>, Error> {
-        let width = pixels.width();
-        let height = pixels.height();
         let w = width as usize;
         let h = height as usize;
         let rgb_row_bytes = w
@@ -542,8 +543,6 @@ impl MozjpegEncoder {
         rgb.try_reserve_exact(rgb_len)?;
         rgb.resize(rgb_len, 0u8);
 
-        let src = pixels.as_strided_bytes();
-        let src_stride = pixels.stride_bytes();
         garb::bytes::rgba_to_rgb_strided(src, &mut rgb, w, h, src_stride, rgb_row_bytes).map_err(
             |_| Error::BufferSizeMismatch {
                 expected: src_stride
@@ -577,8 +576,9 @@ impl zencodec::encode::Encoder for MozjpegEncoder {
         let jpeg_data = if (*format == PixelFormat::RGBA8_SRGB
             || *format == PixelFormat::RGBX8_SRGB)
             && !pixels.is_contiguous()
+            && let Some((data, stride)) = pixels.as_strided()
         {
-            self.encode_strided_rgba_view(&enc, &pixels)?
+            self.encode_strided_rgba_view(&enc, data, stride, width, height)?
         } else {
             let data = pixels
                 .to_contiguous_bytes()
@@ -1184,6 +1184,39 @@ mod tests {
 
         assert_eq!(tight_out.data(), rgb_out.data());
         assert_eq!(strided_out.data(), rgb_out.data());
+    }
+
+    #[test]
+    fn banded_rgba_and_rgbx_match_contiguous_encoding() {
+        use zenpixels::{BandSizing, PixelBuf};
+
+        let (width, height) = (13, 19);
+        let pixels = (0..width * height * 4)
+            .map(|index| (index * 37) as u8)
+            .collect::<Vec<_>>();
+        let stride = width as usize * 4;
+        let config = MozjpegEncoderConfig::new();
+        for format in [RGBA8.clone(), RGBX8.clone()] {
+            let contiguous = PixelView::new(&pixels, width, height, stride, &format).unwrap();
+            let mut banded =
+                PixelBuf::new_banded(width, height, format.clone(), BandSizing::RowsPerBand(5))
+                    .unwrap();
+            for (y, row) in pixels.chunks_exact(stride).enumerate() {
+                banded.row_mut(y as u32).copy_from_slice(row);
+            }
+            assert!(banded.as_view().as_strided().is_none());
+
+            let encode = |view| {
+                config
+                    .clone()
+                    .job()
+                    .encoder()
+                    .unwrap()
+                    .encode(view)
+                    .unwrap()
+            };
+            assert_eq!(encode(banded.as_view()).data(), encode(contiguous).data());
+        }
     }
 
     #[test]

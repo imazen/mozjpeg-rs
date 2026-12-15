@@ -155,35 +155,56 @@ pub fn png_files_in_dir(dir: &Path) -> Vec<PathBuf> {
     files
 }
 
-/// Loads an image from a path, returning RGB data, width, and height.
+/// Loads an 8-bit grayscale or truecolor PNG as RGB samples, width, and height.
 ///
-/// Supports PNG files. Returns `None` on error or unsupported format.
+/// Drops alpha and preserves source color values without color conversion.
+/// Returns `None` for indexed PNGs, other bit depths, and decode errors.
 #[cfg(feature = "png")]
 pub fn load_png_as_rgb(path: &Path) -> Option<(Vec<u8>, u32, u32)> {
-    use std::fs::File;
-    use std::io::BufReader;
+    let data = std::fs::read(path).ok()?;
+    decode_png_as_rgb(&data)
+}
 
-    let file = File::open(path).ok()?;
-    let decoder = png::Decoder::new(BufReader::new(file));
-    let mut reader = decoder.read_info().ok()?;
-    let mut buf = vec![0; reader.output_buffer_size()?];
-    let info = reader.next_frame(&mut buf).ok()?;
-    let bytes = &buf[..info.buffer_size()];
+#[cfg(feature = "png")]
+fn decode_png_as_rgb(data: &[u8]) -> Option<(Vec<u8>, u32, u32)> {
+    let decoded = zenpng::decode(
+        data,
+        &zenpng::PngDecodeConfig::strict(),
+        &crate::Unstoppable,
+    )
+    .ok()?;
+    const INDEXED_COLOR_TYPE: u8 = 3;
+    if decoded.info.bit_depth != 8 || decoded.info.color_type == INDEXED_COLOR_TYPE {
+        return None;
+    }
 
-    let width = info.width;
-    let height = info.height;
-
-    let rgb_data = match info.color_type {
-        png::ColorType::Rgb => bytes.to_vec(),
-        png::ColorType::Rgba => bytes.chunks(4).flat_map(|c| [c[0], c[1], c[2]]).collect(),
-        png::ColorType::Grayscale => bytes.iter().flat_map(|&g| [g, g, g]).collect(),
-        png::ColorType::GrayscaleAlpha => {
-            bytes.chunks(2).flat_map(|c| [c[0], c[0], c[0]]).collect()
+    let pixels = decoded.pixels.as_view();
+    let (width, height) = (pixels.width(), pixels.height());
+    let channels = pixels.format().layout().bytes_per_pixel();
+    let mut rgb = Vec::new();
+    rgb.try_reserve_exact(
+        (width as usize)
+            .checked_mul(height as usize)?
+            .checked_mul(3)?,
+    )
+    .ok()?;
+    for row in pixels.rows() {
+        match channels {
+            1 | 2 => {
+                for pixel in row.chunks_exact(channels) {
+                    rgb.extend_from_slice(&[pixel[0]; 3]);
+                }
+            }
+            3 => rgb.extend_from_slice(row),
+            4 => {
+                for pixel in row.as_chunks::<4>().0 {
+                    rgb.extend_from_slice(&pixel[..3]);
+                }
+            }
+            _ => return None,
         }
-        _ => return None,
-    };
-
-    Some((rgb_data, width, height))
+    }
+    Some((rgb, width, height))
 }
 
 #[cfg(test)]
@@ -321,6 +342,53 @@ mod tests {
             (width * height * 3) as usize,
             "RGB data should have correct size"
         );
+    }
+
+    #[cfg(feature = "png")]
+    #[test]
+    fn png_decoder_preserves_rgb_and_grayscale_samples() {
+        use png::ColorType::{Grayscale, GrayscaleAlpha, Rgb, Rgba};
+
+        for (color, samples, rgb) in [
+            (
+                Rgb,
+                &[9, 21, 34, 201, 115, 52][..],
+                [9, 21, 34, 201, 115, 52],
+            ),
+            (
+                Rgba,
+                &[9, 21, 34, 0, 201, 115, 52, 127],
+                [9, 21, 34, 201, 115, 52],
+            ),
+            (Grayscale, &[9, 201], [9, 9, 9, 201, 201, 201]),
+            (GrayscaleAlpha, &[9, 0, 201, 127], [9, 9, 9, 201, 201, 201]),
+        ] {
+            let mut data = Vec::new();
+            let mut encoder = png::Encoder::new(&mut data, 2, 1);
+            encoder.set_color(color);
+            encoder
+                .write_header()
+                .unwrap()
+                .write_image_data(samples)
+                .unwrap();
+
+            assert_eq!(decode_png_as_rgb(&data), Some((rgb.to_vec(), 2, 1)));
+        }
+    }
+
+    #[cfg(feature = "png")]
+    #[test]
+    fn png_decoder_rejects_sixteen_bit_samples() {
+        let mut data = Vec::new();
+        let mut encoder = png::Encoder::new(&mut data, 1, 1);
+        encoder.set_color(png::ColorType::Grayscale);
+        encoder.set_depth(png::BitDepth::Sixteen);
+        encoder
+            .write_header()
+            .unwrap()
+            .write_image_data(&[0x12, 0x34])
+            .unwrap();
+        assert!(decode_png_as_rgb(&data).is_none());
     }
 
     #[cfg(feature = "png")]
