@@ -85,6 +85,11 @@ byte-identical.
 | **Color conversion with `fast_color(true)`** | ±1 rounding difference, opt-in. | Exact `jccolor.c` arithmetic. The default `fast_color(false)` matches. |
 | **Presets** | `Encoder::default()` / `baseline_optimized()` are baseline. `Preset::BaselineFastest` uses the ImageMagick quant tables. | `jpeg_set_defaults()` uses `JCP_MAX_COMPRESSION`, which is progressive with `optimize_scans`; `Encoder::max_compression()` matches it. `JCP_FASTEST` uses the Annex K tables. |
 
+The file-size benchmark caps per-image growth against C at 3% for optimized
+trellis. It still reports savings and uses a symmetric 3% bound for
+non-trellis modes and a symmetric 1% bound on corpus averages. The separate
+`MozjpegExact` suite checks byte-for-byte equality against the patched C oracle.
+
 ## Not implemented
 
 - Arithmetic coding.

@@ -1,7 +1,7 @@
 //! Comprehensive parity benchmark: Rust vs C mozjpeg file sizes.
 //!
-//! Encodes the test corpus across 6 encoder configurations
-//! and 4 quality levels (24 rows), producing a reproducible markdown table.
+//! Encodes the test corpus across seven encoder configurations
+//! and six quality levels, producing a reproducible Markdown table.
 //!
 //! Uses raw mozjpeg-sys FFI (not the `mozjpeg` crate) because we need
 //! `set_trellis_quant()`, `set_trellis_quant_dc()`, and
@@ -317,6 +317,8 @@ fn parity_benchmark() {
     for named in CONFIGS {
         for &quality in QUALITIES {
             let config = (named.make)(quality);
+            // encode_rust uses TrellisMode::Optimized for these configurations.
+            let optimized_trellis = config.trellis_quant || config.trellis_dc;
 
             let mut total_rust: u64 = 0;
             let mut total_c: u64 = 0;
@@ -331,22 +333,19 @@ fn parity_benchmark() {
                 total_rust += rust_len;
                 total_c += c_len;
 
-                let dev = if c_len > 0 {
-                    ((rust_len as f64 / c_len as f64) - 1.0).abs() * 100.0
+                let delta_pct = if c_len > 0 {
+                    (rust_len as f64 / c_len as f64 - 1.0) * 100.0
                 } else {
                     0.0
                 };
+                max_dev = max_dev.max(delta_pct.abs());
 
-                if dev > max_dev {
-                    max_dev = dev;
-                }
-
-                // Check per-image deviation
-                if dev > 3.0 {
+                // Optimized trellis can intentionally compress more than C.
+                if delta_pct > 3.0 || (!optimized_trellis && delta_pct < -3.0) {
                     failures.push(format!(
-                        "Per-image deviation {:.2}% > 3.0% for {} @ {} Q{} \
+                        "Per-image size delta {:+.2}% exceeds the 3.0% limit for {} @ {} Q{} \
                          (Rust={}, C={})",
-                        dev, name, named.name, quality, rust_len, c_len
+                        delta_pct, name, named.name, quality, rust_len, c_len
                     ));
                 }
             }
