@@ -150,7 +150,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
-- **Third-party requirements written as full `x.y.z`**: `mozjpeg-sys` `"2.2"` → `"2.2.3"` and `rgb` `"0.8"` → `"0.8.53"`, in both the optional-dependency and dev-dependency positions (69af27b). Every other direct third-party requirement was checked against the crates.io API and is already at its latest published version, so there was nothing to bump. `Cargo.lock` is byte-identical after the edit. Note `Cargo.lock` is gitignored here, so CI resolves fresh on every run and is always on latest-compatible by design — there is no lockfile refresh to commit.
+- **Third-party requirements written as full `x.y.z`**: `mozjpeg-sys` `"2.2"` → `"2.2.3"` and `rgb` `"0.8"` → `"0.8.53"`, in both the optional-dependency and dev-dependency positions (3775818). Every other direct third-party requirement was checked against the crates.io API and is already at its latest published version, so there was nothing to bump. `Cargo.lock` is byte-identical after the edit. Note `Cargo.lock` is gitignored here, so CI resolves fresh on every run and is always on latest-compatible by design — there is no lockfile refresh to commit.
 - Verified that refreshing the local lock does not move emitted JPEG bytes. The refresh takes `wide` 1.5.0 → 1.7.0 and `safe_arch` 1.1.0 → 1.2.0, and `wide` is the portable-SIMD crate behind `dct.rs` and `color.rs`. An out-of-tree harness encoded 8,064 deterministic cases (4 content kinds × 7 sizes including odd/partial-MCU dimensions × 8 qualities from 5 to 100 × 5 subsamplings × 4 presets × trellis on/off) against the same source with only those dependency versions swapped: identical per-case hashes and identical 26,718,055-byte blob (`fnv1a64 5bcc210b64486620`) both ways. C-encoder parity is likewise unmoved — `preset_parity` and `ffi_validation` green either way, and `mozjpeg-sys` itself did not move.
 
 - **`zencodec` / `zenpixels` requirements now span the published minor and the
@@ -177,7 +177,7 @@ adding a limit costs a major bump.
 ### BREAKING
 
 Confirmed by `cargo semver-checks --baseline-version 0.9.2` — two major checks
-failed, both `*_marked_non_exhaustive`, on three items (0ef2cd2):
+failed, both `*_marked_non_exhaustive`, on three items (3907ec4):
 
 - **The C mozjpeg compatibility layer left the published crate.** Removed:
   the `mozjpeg-sys-config` feature, `Encoder::to_c_mozjpeg()`, and
@@ -216,7 +216,7 @@ constructible.
 
 ### Added
 - Optional metadata size caps on `Limits`, closing the P2 item of the #5
-  production-readiness audit (f234f92):
+  production-readiness audit (c5ccc39):
   - `Limits::max_exif_bytes` — caps the raw TIFF payload given to
     `Encoder::exif_data`, excluding the 6-byte `Exif\0\0` identifier and the
     2-byte segment length the encoder adds.
@@ -236,7 +236,7 @@ constructible.
     rather than after the encode with an I/O error.
 - `StreamingEncoder::limits(Limits)` — the streaming path previously had no
   limits builder at all, so **no** resource limit of any kind applied to it
-  (cbfc955). Same type, same zero-sentinel semantics and the same
+  (1b2ec7f). Same type, same zero-sentinel semantics and the same
   typed errors as `Encoder::limits`, checked in `start_rgb` / `start_gray`
   before the scanline buffer is allocated and before a single marker byte is
   written. Purely additive — `cargo semver-checks --baseline-version 0.9.2`
@@ -257,7 +257,7 @@ constructible.
     cannot carry limits over from an `Encoder` — set them on the returned
     `StreamingEncoder`.
 - README and `Limits` docs now show the metadata caps in the server preset and
-  state that all caps are checked before any pixel work (f234f92).
+  state that all caps are checked before any pixel work (c5ccc39).
 - vCPU-aware encode resource estimation via zencodec's unified `estimate` API:
   `MozjpegEncoderConfig::estimate_encode_resources(&ImageCharacteristics, &ComputeEnvironment)`
   (gated behind the `zencodec` feature) overrides the `zencodec::EncoderConfig`
@@ -272,7 +272,7 @@ constructible.
 ### Fixed
 - `Error`'s Display test covered 20 of 23 variants; the `IccProfileTooLarge`
   and `PixelCountExceeded` arms were untested. All variants are covered now
-  (f234f92).
+  (c5ccc39).
 - `cargo test -p sys-local` (the "Test FFI Comparison (Local mozjpeg)" CI job)
   links again: the `mozjpeg_test_dc_trellis_optimize` FFI symbol was declared
   on the Rust side (8c7f411) but never defined in the mozjpeg C fork. It is now
