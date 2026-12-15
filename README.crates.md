@@ -6,7 +6,7 @@ mozjpeg-rs encodes 8-bit baseline and progressive JPEGs in safe Rust. It ports
 Mozilla’s mozjpeg encoder and uses SIMD on x86-64 and AArch64.
 
 - **Choose mozjpeg-rs** for compatibility with C mozjpeg, a BSD-3-Clause
-  encoder, or a project that needs Rust 1.89.
+  encoder, or a project that needs Rust 1.90.
 - **Choose [zenjpeg](https://docs.rs/zenjpeg/0.9.0/zenjpeg/)** for perceptual
   optimization or JPEG encoding and decoding in one crate. Version 0.9.0
   requires Rust 1.93 and uses AGPL-3.0-only OR LicenseRef-Imazen-Commercial.
@@ -140,7 +140,7 @@ and `enough` for cancellation. Portable Rust handles the fallback.
 Default features include `zenyuv` 0.2, `imgref`, and `rgb`. The optional codec
 adapter adds `zencodec`, `zenpixels`, `zenmeta`, and `garb`.
 
-Rust 1.89 works without the `png` feature. Enabling `png` requires Rust 1.93
+Rust 1.90 works without the `png` feature. Enabling `png` requires Rust 1.93
 and adds `zenpng` 0.2 for loading corpus images. The helper takes 8-bit
 grayscale or truecolor PNGs and drops alpha while preserving the other
 samples. JPEG encoding runs independently of PNG loading and the C reference

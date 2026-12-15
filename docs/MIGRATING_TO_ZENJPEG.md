@@ -1,6 +1,7 @@
 # Moving from mozjpeg-rs 0.9.2 to zenjpeg 0.9.0
 
-Keep mozjpeg-rs if you need Rust 1.89, BSD-3-Clause, or
+mozjpeg-rs 0.9.2 supports Rust 1.89. Version 0.10 raises the minimum to
+Rust 1.90. Keep mozjpeg-rs if you need BSD-3-Clause or
 [byte parity with a specific C mozjpeg configuration](https://github.com/imazen/mozjpeg-rs/blob/main/DIVERGENCES.md).
 Choose zenjpeg for perceptual optimization or for encoding and decoding
 in one crate. zenjpeg 0.9.0 requires Rust 1.93 and uses

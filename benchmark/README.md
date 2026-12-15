@@ -53,7 +53,7 @@ Generated from a deterministic algorithm seeded by image dimensions.
 | Rust deps | `Cargo.lock` (exact versions) |
 | C mozjpeg | `mozjpeg-sys` compiles from vendored source (bundled in crate) |
 | Test images | Deterministic generation from code |
-| Rust toolchain | `rust:1.92-bookworm` (stable, matches MSRV 1.89+) |
+| Rust toolchain | `rust:1.92-bookworm` (meets the Rust 1.90 compiler minimum) |
 
 **Note:** `mozjpeg-sys` always builds mozjpeg from C source bundled within the crate
 (statically linked). It never uses system-installed libjpeg or mozjpeg libraries.

@@ -240,13 +240,13 @@ jobs:
   # Minimum supported Rust version check
   msrv:
     if: github.repository_owner == 'imazen'
-    name: MSRV (1.89.0)
+    name: MSRV (1.90.0)
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
 
-      - name: Install Rust 1.89.0
-        uses: dtolnay/rust-toolchain@1.89.0
+      - name: Install Rust 1.90.0
+        uses: dtolnay/rust-toolchain@1.90.0
 
       - name: Build with MSRV
         # The optional png feature uses zenpng, which requires Rust 1.93.

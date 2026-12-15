@@ -20,7 +20,7 @@
 # - Synthetic images generated from deterministic algorithm
 # - Criterion provides statistical analysis (CI, outlier detection)
 
-# Rust 1.89+ required by dependencies (wide, safe_arch)
+# mozjpeg-rs requires Rust 1.90 or newer.
 FROM rust:1.100-bookworm AS builder
 
 RUN apt-get update && apt-get install -y \

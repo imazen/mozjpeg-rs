@@ -20,7 +20,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The opt-in fast color conversion uses zenyuv 0.2 with packed image views.
   The encoder continues to enforce its own resource limits.
 - The opt-in `png` corpus feature uses `zenpng` and requires Rust 1.93.
-  The encoder and its other features support Rust 1.89.
+  The minimum for the encoder and its other features is Rust 1.90.
+- Perceptual-quality tests and benchmark examples use DSSIM 3.5.1.
 - The optional zencodec adapter uses the published zencodec 0.2 and zenpixels
   0.6 releases. Packed, strided, and banded pixel views are supported.
   Row encoding declares the raster upfront and reports full-frame buffering.

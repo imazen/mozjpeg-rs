@@ -2,7 +2,7 @@
 name = "mozjpeg-rs"
 version = "0.10.0"
 edition = "2024"
-rust-version = "1.89"
+rust-version = "1.90"
 license = "BSD-3-Clause"
 repository = "https://github.com/imazen/mozjpeg-rs"
 description = "Pure Rust JPEG encoder based on Mozilla's mozjpeg with trellis quantization"
@@ -83,8 +83,7 @@ zenpixels = { version = "0.6.0", optional = true }
 garb = { version = "0.3.0", optional = true, default-features = false }
 
 [dev-dependencies]
-# dssim 3.5 raises the Rust requirement to 1.90.
-dssim = ">=3.4.0, <3.5.0"
+dssim = "3.5.1"
 yuv = "0.8.23"
 rgb = "0.8.53"
 imgref = "1.12.3"
