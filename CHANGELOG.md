@@ -1,5 +1,7 @@
 # Changelog
 
+[![Commits since latest release](https://img.shields.io/github/commits-since/imazen/mozjpeg-rs/latest?style=flat-square)](https://github.com/imazen/mozjpeg-rs/compare/v0.9.2...main)
+
 All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
@@ -9,11 +11,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
-- The optional zencodec adapter uses zencodec 0.2 and zenpixels 0.5.
+- Portable integer SIMD uses `magetypes` with AVX2, NEON, WASM SIMD128, and
+  scalar dispatch. Existing JPEG settings and standalone DCT entry points
+  keep their signatures.
+- The opt-in `png` corpus feature uses `zenpng` and requires Rust 1.93.
+  The encoder and its other features support Rust 1.89.
+- The optional zencodec adapter uses the published zencodec 0.2 and zenpixels
+  0.6 releases. Packed, strided, and banded pixel views are supported.
   Row encoding declares the raster upfront and reports full-frame buffering.
   Use `Fidelity` for quality and `MetadataPolicy` for JPEG marker retention.
 
 ### Added
+
+- `Encoder::max_output_size` and `Encoder::max_output_size_gray` bound JPEG
+  output when the caller needs to allocate a fixed-size output buffer.
 
 - **`DIVERGENCES.md`**: every known difference from C mozjpeg output: what
   is byte-identical and which test pins it, C bugs fixed rather than

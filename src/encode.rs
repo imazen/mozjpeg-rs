@@ -64,8 +64,10 @@ pub(crate) mod helpers;
 mod output_size;
 mod streaming;
 
+#[cfg(feature = "imgref")]
+pub(crate) use helpers::MAX_DIMENSION;
 pub(crate) use helpers::{
-    MAX_DIMENSION, create_components, create_std_ac_chroma_table, create_std_ac_luma_table,
+    create_components, create_std_ac_chroma_table, create_std_ac_luma_table,
     create_std_dc_chroma_table, create_std_dc_luma_table, create_ycbcr_components,
     natural_to_zigzag, run_dc_trellis_by_row, try_alloc_vec, try_alloc_vec_array,
     validate_dimensions, write_dht_marker, write_sos_marker,

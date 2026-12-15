@@ -12,7 +12,7 @@
 //! # SIMD Optimization
 //!
 //! The `forward_dct_8x8_i32_wide_gather` function uses the "row-parallel" approach:
-//! process 4 rows simultaneously using `wide::i32x4`. Each lane of the
+//! process 4 rows simultaneously using `magetypes` vectors. Each lane of the
 //! SIMD vector handles a different row.
 //!
 //! Reference: C. Loeffler, A. Ligtenberg and G. Moschytz,
@@ -21,7 +21,10 @@
 
 use crate::consts::{DCTSIZE, DCTSIZE2};
 use archmage::prelude::*;
-use wide::{i32x4, i32x8};
+use magetypes::simd::{
+    backends::{I32x4Backend, I32x8Backend},
+    generic::{i32x4 as I32x4, i32x8 as I32x8},
+};
 
 // Fixed-point constants for 13-bit precision (CONST_BITS = 13)
 const CONST_BITS: i32 = 13;
@@ -176,42 +179,26 @@ pub fn forward_dct_8x8_i32_multiversion(samples: &[i16; DCTSIZE2], coeffs: &mut 
 
 /// SIMD descale operation for i32x4 vectors.
 #[inline(always)]
-fn descale_simd(x: i32x4, n: i32) -> i32x4 {
-    let round = i32x4::splat(1 << (n - 1));
-    (x + round) >> n
+fn descale_simd<T: I32x4Backend>(token: T, x: I32x4<T>, n: i32) -> I32x4<T> {
+    let round = I32x4::splat_t(token, 1 << (n - 1));
+    (x + round).shr_arithmetic_uniform(n as u32)
 }
 
-// Pre-computed SIMD constants for DCT - avoid recreating each call
-const SIMD_FIX_0_298631336: i32x4 = i32x4::new([FIX_0_298631336; 4]);
-const SIMD_FIX_0_541196100: i32x4 = i32x4::new([FIX_0_541196100; 4]);
-const SIMD_FIX_0_765366865: i32x4 = i32x4::new([FIX_0_765366865; 4]);
-const SIMD_FIX_1_175875602: i32x4 = i32x4::new([FIX_1_175875602; 4]);
-const SIMD_FIX_1_501321110: i32x4 = i32x4::new([FIX_1_501321110; 4]);
-const SIMD_FIX_1_847759065: i32x4 = i32x4::new([FIX_1_847759065; 4]);
-const SIMD_FIX_2_053119869: i32x4 = i32x4::new([FIX_2_053119869; 4]);
-const SIMD_FIX_3_072711026: i32x4 = i32x4::new([FIX_3_072711026; 4]);
-
-// Negated constants to avoid runtime negation
-const SIMD_NEG_FIX_0_390180644: i32x4 = i32x4::new([-FIX_0_390180644; 4]);
-const SIMD_NEG_FIX_0_899976223: i32x4 = i32x4::new([-FIX_0_899976223; 4]);
-const SIMD_NEG_FIX_1_961570560: i32x4 = i32x4::new([-FIX_1_961570560; 4]);
-const SIMD_NEG_FIX_2_562915447: i32x4 = i32x4::new([-FIX_2_562915447; 4]);
-
-/// Process one batch of 4 rows/columns with 1D DCT.
-/// Fully inlined for performance - no function call overhead.
+/// Process a batch of rows or columns with a one-dimensional DCT.
 #[allow(clippy::too_many_arguments)]
 #[inline(always)]
-fn dct_1d_simd(
-    d0: i32x4,
-    d1: i32x4,
-    d2: i32x4,
-    d3: i32x4,
-    d4: i32x4,
-    d5: i32x4,
-    d6: i32x4,
-    d7: i32x4,
+fn dct_1d_simd<T: I32x4Backend>(
+    token: T,
+    d0: I32x4<T>,
+    d1: I32x4<T>,
+    d2: I32x4<T>,
+    d3: I32x4<T>,
+    d4: I32x4<T>,
+    d5: I32x4<T>,
+    d6: I32x4<T>,
+    d7: I32x4<T>,
     shift_pass1: bool,
-) -> [i32x4; 8] {
+) -> [I32x4<T>; 8] {
     // Even part
     let tmp0 = d0 + d7;
     let tmp7 = d0 - d7;
@@ -228,24 +215,43 @@ fn dct_1d_simd(
     let tmp12 = tmp1 - tmp2;
 
     let (out0, out4) = if shift_pass1 {
-        ((tmp10 + tmp11) << PASS1_BITS, (tmp10 - tmp11) << PASS1_BITS)
+        (
+            (tmp10 + tmp11).shl_const::<PASS1_BITS>(),
+            (tmp10 - tmp11).shl_const::<PASS1_BITS>(),
+        )
     } else {
         (
-            descale_simd(tmp10 + tmp11, PASS1_BITS),
-            descale_simd(tmp10 - tmp11, PASS1_BITS),
+            descale_simd(token, tmp10 + tmp11, PASS1_BITS),
+            descale_simd(token, tmp10 - tmp11, PASS1_BITS),
         )
     };
 
-    let z1 = (tmp12 + tmp13) * SIMD_FIX_0_541196100;
+    let z1 = (tmp12 + tmp13) * I32x4::splat_t(token, FIX_0_541196100);
     let (out2, out6) = if shift_pass1 {
         (
-            descale_simd(z1 + tmp13 * SIMD_FIX_0_765366865, CONST_BITS - PASS1_BITS),
-            descale_simd(z1 - tmp12 * SIMD_FIX_1_847759065, CONST_BITS - PASS1_BITS),
+            descale_simd(
+                token,
+                z1 + tmp13 * I32x4::splat_t(token, FIX_0_765366865),
+                CONST_BITS - PASS1_BITS,
+            ),
+            descale_simd(
+                token,
+                z1 - tmp12 * I32x4::splat_t(token, FIX_1_847759065),
+                CONST_BITS - PASS1_BITS,
+            ),
         )
     } else {
         (
-            descale_simd(z1 + tmp13 * SIMD_FIX_0_765366865, CONST_BITS + PASS1_BITS),
-            descale_simd(z1 - tmp12 * SIMD_FIX_1_847759065, CONST_BITS + PASS1_BITS),
+            descale_simd(
+                token,
+                z1 + tmp13 * I32x4::splat_t(token, FIX_0_765366865),
+                CONST_BITS + PASS1_BITS,
+            ),
+            descale_simd(
+                token,
+                z1 - tmp12 * I32x4::splat_t(token, FIX_1_847759065),
+                CONST_BITS + PASS1_BITS,
+            ),
         )
     };
 
@@ -254,28 +260,28 @@ fn dct_1d_simd(
     let z2 = tmp5 + tmp6;
     let z3 = tmp4 + tmp6;
     let z4 = tmp5 + tmp7;
-    let z5 = (z3 + z4) * SIMD_FIX_1_175875602;
+    let z5 = (z3 + z4) * I32x4::splat_t(token, FIX_1_175875602);
 
-    let tmp4 = tmp4 * SIMD_FIX_0_298631336;
-    let tmp5 = tmp5 * SIMD_FIX_2_053119869;
-    let tmp6 = tmp6 * SIMD_FIX_3_072711026;
-    let tmp7 = tmp7 * SIMD_FIX_1_501321110;
+    let tmp4 = tmp4 * I32x4::splat_t(token, FIX_0_298631336);
+    let tmp5 = tmp5 * I32x4::splat_t(token, FIX_2_053119869);
+    let tmp6 = tmp6 * I32x4::splat_t(token, FIX_3_072711026);
+    let tmp7 = tmp7 * I32x4::splat_t(token, FIX_1_501321110);
 
     // Use pre-negated constants
-    let neg_z1 = z1 * SIMD_NEG_FIX_0_899976223;
-    let neg_z2 = z2 * SIMD_NEG_FIX_2_562915447;
-    let z3 = z3 * SIMD_NEG_FIX_1_961570560 + z5;
-    let z4 = z4 * SIMD_NEG_FIX_0_390180644 + z5;
+    let neg_z1 = z1 * I32x4::splat_t(token, -FIX_0_899976223);
+    let neg_z2 = z2 * I32x4::splat_t(token, -FIX_2_562915447);
+    let z3 = z3 * I32x4::splat_t(token, -FIX_1_961570560) + z5;
+    let z4 = z4 * I32x4::splat_t(token, -FIX_0_390180644) + z5;
 
     let scale = if shift_pass1 {
         CONST_BITS - PASS1_BITS
     } else {
         CONST_BITS + PASS1_BITS
     };
-    let out7 = descale_simd(tmp4 + neg_z1 + z3, scale);
-    let out5 = descale_simd(tmp5 + neg_z2 + z4, scale);
-    let out3 = descale_simd(tmp6 + neg_z2 + z3, scale);
-    let out1 = descale_simd(tmp7 + neg_z1 + z4, scale);
+    let out7 = descale_simd(token, tmp4 + neg_z1 + z3, scale);
+    let out5 = descale_simd(token, tmp5 + neg_z2 + z4, scale);
+    let out3 = descale_simd(token, tmp6 + neg_z2 + z3, scale);
+    let out1 = descale_simd(token, tmp7 + neg_z1 + z4, scale);
 
     [out0, out1, out2, out3, out4, out5, out6, out7]
 }
@@ -286,7 +292,7 @@ fn dct_1d_simd(
 /// Each lane of the SIMD vector handles a different row.
 ///
 /// Optimizations applied:
-/// - Pre-computed SIMD constants (no per-call allocation)
+/// - Fixed-point SIMD arithmetic
 /// - Pre-negated constants (no runtime negation)
 /// - Inlined 1D DCT helper (no function call overhead)
 /// - Unrolled loops for row/column batches
@@ -296,6 +302,11 @@ fn dct_1d_simd(
             or enable simd-intrinsics feature for hand-written AVX2."
 )]
 pub fn forward_dct_8x8_i32_wide_gather(samples: &[i16; DCTSIZE2], coeffs: &mut [i16; DCTSIZE2]) {
+    attuned!(dct_gather(samples, coeffs));
+}
+
+#[attune(_*_t, define(i32x4))]
+fn dct_gather(token: Token, samples: &[i16; DCTSIZE2], coeffs: &mut [i16; DCTSIZE2]) {
     // Work buffer - aligned to 64 bytes for potential future SIMD improvements
     let mut data = [0i32; DCTSIZE2];
 
@@ -315,16 +326,16 @@ pub fn forward_dct_8x8_i32_wide_gather(samples: &[i16; DCTSIZE2], coeffs: &mut [
 
     // Pass 1: Process rows 0-3
     {
-        let col0 = i32x4::new([data[0], data[8], data[16], data[24]]);
-        let col1 = i32x4::new([data[1], data[9], data[17], data[25]]);
-        let col2 = i32x4::new([data[2], data[10], data[18], data[26]]);
-        let col3 = i32x4::new([data[3], data[11], data[19], data[27]]);
-        let col4 = i32x4::new([data[4], data[12], data[20], data[28]]);
-        let col5 = i32x4::new([data[5], data[13], data[21], data[29]]);
-        let col6 = i32x4::new([data[6], data[14], data[22], data[30]]);
-        let col7 = i32x4::new([data[7], data[15], data[23], data[31]]);
+        let col0 = i32x4::from_array_t(token, [data[0], data[8], data[16], data[24]]);
+        let col1 = i32x4::from_array_t(token, [data[1], data[9], data[17], data[25]]);
+        let col2 = i32x4::from_array_t(token, [data[2], data[10], data[18], data[26]]);
+        let col3 = i32x4::from_array_t(token, [data[3], data[11], data[19], data[27]]);
+        let col4 = i32x4::from_array_t(token, [data[4], data[12], data[20], data[28]]);
+        let col5 = i32x4::from_array_t(token, [data[5], data[13], data[21], data[29]]);
+        let col6 = i32x4::from_array_t(token, [data[6], data[14], data[22], data[30]]);
+        let col7 = i32x4::from_array_t(token, [data[7], data[15], data[23], data[31]]);
 
-        let out = dct_1d_simd(col0, col1, col2, col3, col4, col5, col6, col7, true);
+        let out = dct_1d_simd(token, col0, col1, col2, col3, col4, col5, col6, col7, true);
 
         // Scatter results back
         let arr0 = out[0].to_array();
@@ -372,16 +383,16 @@ pub fn forward_dct_8x8_i32_wide_gather(samples: &[i16; DCTSIZE2], coeffs: &mut [
 
     // Pass 1: Process rows 4-7
     {
-        let col0 = i32x4::new([data[32], data[40], data[48], data[56]]);
-        let col1 = i32x4::new([data[33], data[41], data[49], data[57]]);
-        let col2 = i32x4::new([data[34], data[42], data[50], data[58]]);
-        let col3 = i32x4::new([data[35], data[43], data[51], data[59]]);
-        let col4 = i32x4::new([data[36], data[44], data[52], data[60]]);
-        let col5 = i32x4::new([data[37], data[45], data[53], data[61]]);
-        let col6 = i32x4::new([data[38], data[46], data[54], data[62]]);
-        let col7 = i32x4::new([data[39], data[47], data[55], data[63]]);
+        let col0 = i32x4::from_array_t(token, [data[32], data[40], data[48], data[56]]);
+        let col1 = i32x4::from_array_t(token, [data[33], data[41], data[49], data[57]]);
+        let col2 = i32x4::from_array_t(token, [data[34], data[42], data[50], data[58]]);
+        let col3 = i32x4::from_array_t(token, [data[35], data[43], data[51], data[59]]);
+        let col4 = i32x4::from_array_t(token, [data[36], data[44], data[52], data[60]]);
+        let col5 = i32x4::from_array_t(token, [data[37], data[45], data[53], data[61]]);
+        let col6 = i32x4::from_array_t(token, [data[38], data[46], data[54], data[62]]);
+        let col7 = i32x4::from_array_t(token, [data[39], data[47], data[55], data[63]]);
 
-        let out = dct_1d_simd(col0, col1, col2, col3, col4, col5, col6, col7, true);
+        let out = dct_1d_simd(token, col0, col1, col2, col3, col4, col5, col6, col7, true);
 
         let arr0 = out[0].to_array();
         let arr1 = out[1].to_array();
@@ -428,16 +439,16 @@ pub fn forward_dct_8x8_i32_wide_gather(samples: &[i16; DCTSIZE2], coeffs: &mut [
 
     // Pass 2: Process columns 0-3
     {
-        let row0 = i32x4::new([data[0], data[1], data[2], data[3]]);
-        let row1 = i32x4::new([data[8], data[9], data[10], data[11]]);
-        let row2 = i32x4::new([data[16], data[17], data[18], data[19]]);
-        let row3 = i32x4::new([data[24], data[25], data[26], data[27]]);
-        let row4 = i32x4::new([data[32], data[33], data[34], data[35]]);
-        let row5 = i32x4::new([data[40], data[41], data[42], data[43]]);
-        let row6 = i32x4::new([data[48], data[49], data[50], data[51]]);
-        let row7 = i32x4::new([data[56], data[57], data[58], data[59]]);
+        let row0 = i32x4::from_array_t(token, [data[0], data[1], data[2], data[3]]);
+        let row1 = i32x4::from_array_t(token, [data[8], data[9], data[10], data[11]]);
+        let row2 = i32x4::from_array_t(token, [data[16], data[17], data[18], data[19]]);
+        let row3 = i32x4::from_array_t(token, [data[24], data[25], data[26], data[27]]);
+        let row4 = i32x4::from_array_t(token, [data[32], data[33], data[34], data[35]]);
+        let row5 = i32x4::from_array_t(token, [data[40], data[41], data[42], data[43]]);
+        let row6 = i32x4::from_array_t(token, [data[48], data[49], data[50], data[51]]);
+        let row7 = i32x4::from_array_t(token, [data[56], data[57], data[58], data[59]]);
 
-        let out = dct_1d_simd(row0, row1, row2, row3, row4, row5, row6, row7, false);
+        let out = dct_1d_simd(token, row0, row1, row2, row3, row4, row5, row6, row7, false);
 
         let arr0 = out[0].to_array();
         let arr1 = out[1].to_array();
@@ -484,16 +495,16 @@ pub fn forward_dct_8x8_i32_wide_gather(samples: &[i16; DCTSIZE2], coeffs: &mut [
 
     // Pass 2: Process columns 4-7
     {
-        let row0 = i32x4::new([data[4], data[5], data[6], data[7]]);
-        let row1 = i32x4::new([data[12], data[13], data[14], data[15]]);
-        let row2 = i32x4::new([data[20], data[21], data[22], data[23]]);
-        let row3 = i32x4::new([data[28], data[29], data[30], data[31]]);
-        let row4 = i32x4::new([data[36], data[37], data[38], data[39]]);
-        let row5 = i32x4::new([data[44], data[45], data[46], data[47]]);
-        let row6 = i32x4::new([data[52], data[53], data[54], data[55]]);
-        let row7 = i32x4::new([data[60], data[61], data[62], data[63]]);
+        let row0 = i32x4::from_array_t(token, [data[4], data[5], data[6], data[7]]);
+        let row1 = i32x4::from_array_t(token, [data[12], data[13], data[14], data[15]]);
+        let row2 = i32x4::from_array_t(token, [data[20], data[21], data[22], data[23]]);
+        let row3 = i32x4::from_array_t(token, [data[28], data[29], data[30], data[31]]);
+        let row4 = i32x4::from_array_t(token, [data[36], data[37], data[38], data[39]]);
+        let row5 = i32x4::from_array_t(token, [data[44], data[45], data[46], data[47]]);
+        let row6 = i32x4::from_array_t(token, [data[52], data[53], data[54], data[55]]);
+        let row7 = i32x4::from_array_t(token, [data[60], data[61], data[62], data[63]]);
 
-        let out = dct_1d_simd(row0, row1, row2, row3, row4, row5, row6, row7, false);
+        let out = dct_1d_simd(token, row0, row1, row2, row3, row4, row5, row6, row7, false);
 
         let arr0 = out[0].to_array();
         let arr1 = out[1].to_array();
@@ -556,44 +567,28 @@ pub fn forward_dct_8x8_i32_wide_gather(samples: &[i16; DCTSIZE2], coeffs: &mut [
 // Transpose-based SIMD DCT with contiguous memory access
 // ============================================================================
 
-// SIMD constants for i32x8 (8-wide operations)
-const SIMD8_FIX_0_298631336: i32x8 = i32x8::new([FIX_0_298631336; 8]);
-const SIMD8_FIX_0_541196100: i32x8 = i32x8::new([FIX_0_541196100; 8]);
-const SIMD8_FIX_0_765366865: i32x8 = i32x8::new([FIX_0_765366865; 8]);
-const SIMD8_FIX_1_175875602: i32x8 = i32x8::new([FIX_1_175875602; 8]);
-const SIMD8_FIX_1_501321110: i32x8 = i32x8::new([FIX_1_501321110; 8]);
-const SIMD8_FIX_1_847759065: i32x8 = i32x8::new([FIX_1_847759065; 8]);
-const SIMD8_FIX_2_053119869: i32x8 = i32x8::new([FIX_2_053119869; 8]);
-const SIMD8_FIX_3_072711026: i32x8 = i32x8::new([FIX_3_072711026; 8]);
-
-// Negated constants for i32x8
-const SIMD8_NEG_FIX_0_390180644: i32x8 = i32x8::new([-FIX_0_390180644; 8]);
-const SIMD8_NEG_FIX_0_899976223: i32x8 = i32x8::new([-FIX_0_899976223; 8]);
-const SIMD8_NEG_FIX_1_961570560: i32x8 = i32x8::new([-FIX_1_961570560; 8]);
-const SIMD8_NEG_FIX_2_562915447: i32x8 = i32x8::new([-FIX_2_562915447; 8]);
-
 /// SIMD descale for i32x8
 #[inline(always)]
-fn descale_simd8(x: i32x8, n: i32) -> i32x8 {
-    let round = i32x8::splat(1 << (n - 1));
-    (x + round) >> n
+fn descale_simd8<T: I32x8Backend>(token: T, x: I32x8<T>, n: i32) -> I32x8<T> {
+    let round = I32x8::splat_t(token, 1 << (n - 1));
+    (x + round).shr_arithmetic_uniform(n as u32)
 }
 
-/// 1D DCT on 8 values simultaneously using i32x8.
-/// Each element of the vectors corresponds to a different row/column.
+/// Process a batch of rows or columns with a one-dimensional DCT.
 #[allow(clippy::too_many_arguments)]
 #[inline(always)]
-fn dct_1d_8wide(
-    d0: i32x8,
-    d1: i32x8,
-    d2: i32x8,
-    d3: i32x8,
-    d4: i32x8,
-    d5: i32x8,
-    d6: i32x8,
-    d7: i32x8,
+fn dct_1d_8wide<T: I32x8Backend>(
+    token: T,
+    d0: I32x8<T>,
+    d1: I32x8<T>,
+    d2: I32x8<T>,
+    d3: I32x8<T>,
+    d4: I32x8<T>,
+    d5: I32x8<T>,
+    d6: I32x8<T>,
+    d7: I32x8<T>,
     shift_pass1: bool,
-) -> [i32x8; 8] {
+) -> [I32x8<T>; 8] {
     // Even part
     let tmp0 = d0 + d7;
     let tmp7 = d0 - d7;
@@ -610,24 +605,43 @@ fn dct_1d_8wide(
     let tmp12 = tmp1 - tmp2;
 
     let (out0, out4) = if shift_pass1 {
-        ((tmp10 + tmp11) << PASS1_BITS, (tmp10 - tmp11) << PASS1_BITS)
+        (
+            (tmp10 + tmp11).shl_const::<PASS1_BITS>(),
+            (tmp10 - tmp11).shl_const::<PASS1_BITS>(),
+        )
     } else {
         (
-            descale_simd8(tmp10 + tmp11, PASS1_BITS),
-            descale_simd8(tmp10 - tmp11, PASS1_BITS),
+            descale_simd8(token, tmp10 + tmp11, PASS1_BITS),
+            descale_simd8(token, tmp10 - tmp11, PASS1_BITS),
         )
     };
 
-    let z1 = (tmp12 + tmp13) * SIMD8_FIX_0_541196100;
+    let z1 = (tmp12 + tmp13) * I32x8::splat_t(token, FIX_0_541196100);
     let (out2, out6) = if shift_pass1 {
         (
-            descale_simd8(z1 + tmp13 * SIMD8_FIX_0_765366865, CONST_BITS - PASS1_BITS),
-            descale_simd8(z1 - tmp12 * SIMD8_FIX_1_847759065, CONST_BITS - PASS1_BITS),
+            descale_simd8(
+                token,
+                z1 + tmp13 * I32x8::splat_t(token, FIX_0_765366865),
+                CONST_BITS - PASS1_BITS,
+            ),
+            descale_simd8(
+                token,
+                z1 - tmp12 * I32x8::splat_t(token, FIX_1_847759065),
+                CONST_BITS - PASS1_BITS,
+            ),
         )
     } else {
         (
-            descale_simd8(z1 + tmp13 * SIMD8_FIX_0_765366865, CONST_BITS + PASS1_BITS),
-            descale_simd8(z1 - tmp12 * SIMD8_FIX_1_847759065, CONST_BITS + PASS1_BITS),
+            descale_simd8(
+                token,
+                z1 + tmp13 * I32x8::splat_t(token, FIX_0_765366865),
+                CONST_BITS + PASS1_BITS,
+            ),
+            descale_simd8(
+                token,
+                z1 - tmp12 * I32x8::splat_t(token, FIX_1_847759065),
+                CONST_BITS + PASS1_BITS,
+            ),
         )
     };
 
@@ -636,35 +650,34 @@ fn dct_1d_8wide(
     let z2 = tmp5 + tmp6;
     let z3 = tmp4 + tmp6;
     let z4 = tmp5 + tmp7;
-    let z5 = (z3 + z4) * SIMD8_FIX_1_175875602;
+    let z5 = (z3 + z4) * I32x8::splat_t(token, FIX_1_175875602);
 
-    let tmp4 = tmp4 * SIMD8_FIX_0_298631336;
-    let tmp5 = tmp5 * SIMD8_FIX_2_053119869;
-    let tmp6 = tmp6 * SIMD8_FIX_3_072711026;
-    let tmp7 = tmp7 * SIMD8_FIX_1_501321110;
+    let tmp4 = tmp4 * I32x8::splat_t(token, FIX_0_298631336);
+    let tmp5 = tmp5 * I32x8::splat_t(token, FIX_2_053119869);
+    let tmp6 = tmp6 * I32x8::splat_t(token, FIX_3_072711026);
+    let tmp7 = tmp7 * I32x8::splat_t(token, FIX_1_501321110);
 
-    let neg_z1 = z1 * SIMD8_NEG_FIX_0_899976223;
-    let neg_z2 = z2 * SIMD8_NEG_FIX_2_562915447;
-    let z3 = z3 * SIMD8_NEG_FIX_1_961570560 + z5;
-    let z4 = z4 * SIMD8_NEG_FIX_0_390180644 + z5;
+    let neg_z1 = z1 * I32x8::splat_t(token, -FIX_0_899976223);
+    let neg_z2 = z2 * I32x8::splat_t(token, -FIX_2_562915447);
+    let z3 = z3 * I32x8::splat_t(token, -FIX_1_961570560) + z5;
+    let z4 = z4 * I32x8::splat_t(token, -FIX_0_390180644) + z5;
 
     let scale = if shift_pass1 {
         CONST_BITS - PASS1_BITS
     } else {
         CONST_BITS + PASS1_BITS
     };
-    let out7 = descale_simd8(tmp4 + neg_z1 + z3, scale);
-    let out5 = descale_simd8(tmp5 + neg_z2 + z4, scale);
-    let out3 = descale_simd8(tmp6 + neg_z2 + z3, scale);
-    let out1 = descale_simd8(tmp7 + neg_z1 + z4, scale);
+    let out7 = descale_simd8(token, tmp4 + neg_z1 + z3, scale);
+    let out5 = descale_simd8(token, tmp5 + neg_z2 + z4, scale);
+    let out3 = descale_simd8(token, tmp6 + neg_z2 + z3, scale);
+    let out1 = descale_simd8(token, tmp7 + neg_z1 + z4, scale);
 
     [out0, out1, out2, out3, out4, out5, out6, out7]
 }
 
 /// Transpose 8x8 matrix stored as 8 i32x8 vectors.
-/// Uses standard SSE/AVX transpose algorithm in stages.
 #[inline(always)]
-fn transpose_8x8(rows: &mut [i32x8; 8]) {
+fn transpose_8x8<T: I32x8Backend>(token: T, rows: &mut [I32x8<T>; 8]) {
     // Convert to arrays for element access - we need direct manipulation
     let mut data: [[i32; 8]; 8] = [
         rows[0].to_array(),
@@ -689,14 +702,14 @@ fn transpose_8x8(rows: &mut [i32x8; 8]) {
     }
 
     // Write back
-    rows[0] = i32x8::new(data[0]);
-    rows[1] = i32x8::new(data[1]);
-    rows[2] = i32x8::new(data[2]);
-    rows[3] = i32x8::new(data[3]);
-    rows[4] = i32x8::new(data[4]);
-    rows[5] = i32x8::new(data[5]);
-    rows[6] = i32x8::new(data[6]);
-    rows[7] = i32x8::new(data[7]);
+    rows[0] = I32x8::from_array_t(token, data[0]);
+    rows[1] = I32x8::from_array_t(token, data[1]);
+    rows[2] = I32x8::from_array_t(token, data[2]);
+    rows[3] = I32x8::from_array_t(token, data[3]);
+    rows[4] = I32x8::from_array_t(token, data[4]);
+    rows[5] = I32x8::from_array_t(token, data[5]);
+    rows[6] = I32x8::from_array_t(token, data[6]);
+    rows[7] = I32x8::from_array_t(token, data[7]);
 }
 
 /// Transpose-based SIMD DCT with contiguous memory access.
@@ -714,110 +727,139 @@ fn transpose_8x8(rows: &mut [i32x8; 8]) {
 ///
 /// The contiguous loads should be faster than the gather-based approach.
 pub fn forward_dct_8x8_i32_wide_transpose(samples: &[i16; DCTSIZE2], coeffs: &mut [i16; DCTSIZE2]) {
+    attuned!(dct_transpose(samples, coeffs));
+}
+
+#[attune(_*_t, define(i32x8))]
+fn dct_transpose(token: Token, samples: &[i16; DCTSIZE2], coeffs: &mut [i16; DCTSIZE2]) {
     // Load all 8 rows contiguously - this is the key optimization!
     // Each row is 8 contiguous i16 values converted to i32
     let mut data: [i32x8; 8] = [
-        i32x8::new([
-            samples[0] as i32,
-            samples[1] as i32,
-            samples[2] as i32,
-            samples[3] as i32,
-            samples[4] as i32,
-            samples[5] as i32,
-            samples[6] as i32,
-            samples[7] as i32,
-        ]),
-        i32x8::new([
-            samples[8] as i32,
-            samples[9] as i32,
-            samples[10] as i32,
-            samples[11] as i32,
-            samples[12] as i32,
-            samples[13] as i32,
-            samples[14] as i32,
-            samples[15] as i32,
-        ]),
-        i32x8::new([
-            samples[16] as i32,
-            samples[17] as i32,
-            samples[18] as i32,
-            samples[19] as i32,
-            samples[20] as i32,
-            samples[21] as i32,
-            samples[22] as i32,
-            samples[23] as i32,
-        ]),
-        i32x8::new([
-            samples[24] as i32,
-            samples[25] as i32,
-            samples[26] as i32,
-            samples[27] as i32,
-            samples[28] as i32,
-            samples[29] as i32,
-            samples[30] as i32,
-            samples[31] as i32,
-        ]),
-        i32x8::new([
-            samples[32] as i32,
-            samples[33] as i32,
-            samples[34] as i32,
-            samples[35] as i32,
-            samples[36] as i32,
-            samples[37] as i32,
-            samples[38] as i32,
-            samples[39] as i32,
-        ]),
-        i32x8::new([
-            samples[40] as i32,
-            samples[41] as i32,
-            samples[42] as i32,
-            samples[43] as i32,
-            samples[44] as i32,
-            samples[45] as i32,
-            samples[46] as i32,
-            samples[47] as i32,
-        ]),
-        i32x8::new([
-            samples[48] as i32,
-            samples[49] as i32,
-            samples[50] as i32,
-            samples[51] as i32,
-            samples[52] as i32,
-            samples[53] as i32,
-            samples[54] as i32,
-            samples[55] as i32,
-        ]),
-        i32x8::new([
-            samples[56] as i32,
-            samples[57] as i32,
-            samples[58] as i32,
-            samples[59] as i32,
-            samples[60] as i32,
-            samples[61] as i32,
-            samples[62] as i32,
-            samples[63] as i32,
-        ]),
+        i32x8::from_array_t(
+            token,
+            [
+                samples[0] as i32,
+                samples[1] as i32,
+                samples[2] as i32,
+                samples[3] as i32,
+                samples[4] as i32,
+                samples[5] as i32,
+                samples[6] as i32,
+                samples[7] as i32,
+            ],
+        ),
+        i32x8::from_array_t(
+            token,
+            [
+                samples[8] as i32,
+                samples[9] as i32,
+                samples[10] as i32,
+                samples[11] as i32,
+                samples[12] as i32,
+                samples[13] as i32,
+                samples[14] as i32,
+                samples[15] as i32,
+            ],
+        ),
+        i32x8::from_array_t(
+            token,
+            [
+                samples[16] as i32,
+                samples[17] as i32,
+                samples[18] as i32,
+                samples[19] as i32,
+                samples[20] as i32,
+                samples[21] as i32,
+                samples[22] as i32,
+                samples[23] as i32,
+            ],
+        ),
+        i32x8::from_array_t(
+            token,
+            [
+                samples[24] as i32,
+                samples[25] as i32,
+                samples[26] as i32,
+                samples[27] as i32,
+                samples[28] as i32,
+                samples[29] as i32,
+                samples[30] as i32,
+                samples[31] as i32,
+            ],
+        ),
+        i32x8::from_array_t(
+            token,
+            [
+                samples[32] as i32,
+                samples[33] as i32,
+                samples[34] as i32,
+                samples[35] as i32,
+                samples[36] as i32,
+                samples[37] as i32,
+                samples[38] as i32,
+                samples[39] as i32,
+            ],
+        ),
+        i32x8::from_array_t(
+            token,
+            [
+                samples[40] as i32,
+                samples[41] as i32,
+                samples[42] as i32,
+                samples[43] as i32,
+                samples[44] as i32,
+                samples[45] as i32,
+                samples[46] as i32,
+                samples[47] as i32,
+            ],
+        ),
+        i32x8::from_array_t(
+            token,
+            [
+                samples[48] as i32,
+                samples[49] as i32,
+                samples[50] as i32,
+                samples[51] as i32,
+                samples[52] as i32,
+                samples[53] as i32,
+                samples[54] as i32,
+                samples[55] as i32,
+            ],
+        ),
+        i32x8::from_array_t(
+            token,
+            [
+                samples[56] as i32,
+                samples[57] as i32,
+                samples[58] as i32,
+                samples[59] as i32,
+                samples[60] as i32,
+                samples[61] as i32,
+                samples[62] as i32,
+                samples[63] as i32,
+            ],
+        ),
     ];
 
     // Transpose first: now data[i] contains column i (all 8 rows' values for column i)
     // After this, dct_1d_8wide will process all 8 rows in parallel
-    transpose_8x8(&mut data);
+    transpose_8x8(token, &mut data);
 
     // Pass 1: 1D DCT on rows (we transposed, so this processes row elements)
-    // dct_1d_8wide(data[0], data[1], ...) now combines columns 0+7, 1+6, etc. within each row
+    // dct_1d_8wide(token, data[0], data[1], ...) now combines columns 0+7, 1+6, etc. within each row
     let result = dct_1d_8wide(
-        data[0], data[1], data[2], data[3], data[4], data[5], data[6], data[7], true,
+        token, data[0], data[1], data[2], data[3], data[4], data[5], data[6], data[7], true,
     );
     data = result;
 
     // Transpose: data[i] now contains row i
-    transpose_8x8(&mut data);
+    transpose_8x8(token, &mut data);
 
     // Pass 2: 1D DCT on columns (we transposed, so this processes column elements)
-    // dct_1d_8wide(data[0], data[1], ...) now combines rows 0+7, 1+6, etc. within each column
+    // dct_1d_8wide(token, data[0], data[1], ...) now combines rows 0+7, 1+6, etc. within each column
     // Output: data[row][col] = final DCT coefficient - already row-major!
     let result = dct_1d_8wide(
-        data[0], data[1], data[2], data[3], data[4], data[5], data[6], data[7], false,
+        token, data[0], data[1], data[2], data[3], data[4], data[5], data[6], data[7], false,
     );
     data = result;
 
@@ -955,7 +997,7 @@ pub fn forward_dct_u8_i32_multiversion_deringing(
 // NOT used by the encoder (which uses simd/x86_64/avx2.rs via SimdOps dispatch).
 // This module exists for experimentation with archmage-based safe SIMD patterns.
 //
-// Key optimizations over the wide-based version:
+// Key optimizations over the portable SIMD version:
 // - Uses _mm256_cvtepi16_epi32 for proper load+sign-extend (no vpinsrw gather)
 // - Uses proper shuffle instructions for transpose
 // - Avoids to_array()/from_array() overhead
@@ -1033,7 +1075,7 @@ pub mod avx2_archmage {
     /// AVX2 intrinsics-based forward DCT.
     ///
     /// Uses proper load+widen instructions instead of gather pattern.
-    /// This should generate much better assembly than the wide-based version.
+    /// This should generate much better assembly than the portable SIMD version.
     ///
     /// The token proves AVX2 is available. Memory operations use safe archmage wrappers.
     #[arcane]
