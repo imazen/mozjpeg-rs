@@ -586,6 +586,10 @@ impl zencodec::encode::Encoder for MozjpegEncoder {
             self.encode_for_format(&enc, &data, width, height, format)?
         };
 
+        self.limits
+            .check_output_size(jpeg_data.len() as u64)
+            .map_err(Error::from)?;
+
         Ok(EncodeOutput::new(jpeg_data, ImageFormat::Jpeg))
     }
 
@@ -1396,5 +1400,46 @@ mod tests {
         let est = config.estimate_encode_resources(&chars, &ComputeEnvironment::conservative());
         assert!(est.peak_memory_bytes_est().unwrap() >= chars.uncompressed_frame_bytes());
         assert!(est.peak_memory_bytes_max().unwrap() >= est.peak_memory_bytes_est().unwrap());
+    }
+
+    #[test]
+    fn max_output_bytes_enforced() {
+        let pixels = test_pixels_rgb(32, 24);
+        let view = PixelView::new(&pixels, 32, 24, 32 * 3, &RGB8).unwrap();
+
+        let full = MozjpegEncoderConfig::new()
+            .job()
+            .encoder()
+            .unwrap()
+            .encode(view.clone())
+            .unwrap();
+        let exact_len = full.data().len() as u64;
+        assert!(exact_len > 1);
+
+        // One byte cap must fail with AllocationLimitExceeded.
+        let err = MozjpegEncoderConfig::new()
+            .job()
+            .with_limits(ResourceLimits::none().with_max_output(1))
+            .encoder()
+            .unwrap()
+            .encode(view.clone())
+            .expect_err("max_output_bytes=1 must fail");
+        assert!(matches!(
+            err,
+            Error::AllocationLimitExceeded {
+                estimated,
+                limit: 1
+            } if estimated == exact_len as usize
+        ));
+
+        // Exact output byte length must succeed.
+        let ok = MozjpegEncoderConfig::new()
+            .job()
+            .with_limits(ResourceLimits::none().with_max_output(exact_len))
+            .encoder()
+            .unwrap()
+            .encode(view)
+            .expect("exact max_output_bytes must succeed");
+        assert_eq!(ok.data().len() as u64, exact_len);
     }
 }

@@ -298,10 +298,12 @@ impl From<zencodec::LimitExceeded> for Error {
                 pixel_count: actual,
                 limit: max,
             },
-            LimitExceeded::Memory { actual, max } => Error::AllocationLimitExceeded {
-                estimated: actual as usize,
-                limit: max as usize,
-            },
+            LimitExceeded::Memory { actual, max } | LimitExceeded::OutputSize { actual, max } => {
+                Error::AllocationLimitExceeded {
+                    estimated: actual.min(usize::MAX as u64) as usize,
+                    limit: max.min(usize::MAX as u64) as usize,
+                }
+            }
             _ => Error::InternalError("resource limit exceeded"),
         }
     }
