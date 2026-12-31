@@ -48,15 +48,15 @@ static MOZJPEG_ENCODE_CAPS: EncodeCapabilities = EncodeCapabilities::new()
 
 /// Supported encode pixel formats.
 ///
-/// RGBA8 is supported — alpha is ignored during encoding. RGBX8 has the same
-/// 4-byte layout with undefined padding in byte 3; it routes through the same
-/// 4-byte-per-pixel path (mozjpeg discards byte 3 for JCS_EXT_RGBA / RGBX).
-/// For BGRA8 input, callers should swizzle to RGBA with
-/// `garb::bytes::bgra_to_rgba_inplace` (or the buffered variant) first.
+/// RGBA8, RGBX8, BGRA8, and BGRX8 are supported directly — the 4th byte
+/// (alpha or padding) is ignored and rows are converted row-by-row with a
+/// single-row scratch buffer (no full-frame intermediate allocation).
 static ENCODE_PIXEL_FORMATS: &[PixelFormat] = &[
     PixelFormat::RGB8_SRGB,
     PixelFormat::RGBA8_SRGB,
     PixelFormat::RGBX8_SRGB,
+    PixelFormat::BGRA8_SRGB,
+    PixelFormat::BGRX8_SRGB,
     PixelFormat::GRAY8_SRGB,
 ];
 
@@ -508,11 +508,13 @@ impl MozjpegEncoder {
         format: &PixelFormat,
     ) -> Result<Vec<u8>, Error> {
         let stop = self.stop_ref();
+        let stride_4bpp = (width as usize).saturating_mul(4);
         if *format == PixelFormat::GRAY8_SRGB {
             enc.encode_gray_with_stop(data, width, height, stop)
         } else if *format == PixelFormat::RGBA8_SRGB || *format == PixelFormat::RGBX8_SRGB {
-            // Both use 4-byte RGBA layout; byte 3 is ignored by the JPEG encoder.
-            enc.encode_rgba_with_stop(data, width, height, stop)
+            enc.encode_strided_4bpp_with_stop(data, stride_4bpp, width, height, false, stop)
+        } else if *format == PixelFormat::BGRA8_SRGB || *format == PixelFormat::BGRX8_SRGB {
+            enc.encode_strided_4bpp_with_stop(data, stride_4bpp, width, height, true, stop)
         } else if *format == PixelFormat::RGB8_SRGB {
             enc.encode_rgb_with_stop(data, width, height, stop)
         } else {
@@ -520,39 +522,6 @@ impl MozjpegEncoder {
                 UnsupportedOperation::PixelFormat,
             ))
         }
-    }
-
-    /// Encode a strided RGBA8/RGBX8 view by stripping alpha and padding to tight RGB8 in one pass.
-    fn encode_strided_rgba_view(
-        &self,
-        enc: &crate::Encoder,
-        src: &[u8],
-        src_stride: usize,
-        width: u32,
-        height: u32,
-    ) -> Result<Vec<u8>, Error> {
-        let w = width as usize;
-        let h = height as usize;
-        let rgb_row_bytes = w
-            .checked_mul(3)
-            .ok_or(Error::InvalidDimensions { width, height })?;
-        let rgb_len = rgb_row_bytes
-            .checked_mul(h)
-            .ok_or(Error::InvalidDimensions { width, height })?;
-        let mut rgb = Vec::new();
-        rgb.try_reserve_exact(rgb_len)?;
-        rgb.resize(rgb_len, 0u8);
-
-        garb::bytes::rgba_to_rgb_strided(src, &mut rgb, w, h, src_stride, rgb_row_bytes).map_err(
-            |_| Error::BufferSizeMismatch {
-                expected: src_stride
-                    .saturating_mul(h.saturating_sub(1))
-                    .saturating_add(w.saturating_mul(4)),
-                actual: src.len(),
-            },
-        )?;
-
-        enc.encode_rgb_with_stop(&rgb, width, height, self.stop_ref())
     }
 }
 
@@ -573,12 +542,21 @@ impl zencodec::encode::Encoder for MozjpegEncoder {
             return Err(Self::reject(UnsupportedOperation::PixelFormat));
         }
 
-        let jpeg_data = if (*format == PixelFormat::RGBA8_SRGB
-            || *format == PixelFormat::RGBX8_SRGB)
-            && !pixels.is_contiguous()
-            && let Some((data, stride)) = pixels.as_strided()
-        {
-            self.encode_strided_rgba_view(&enc, data, stride, width, height)?
+        let is_4bpp = *format == PixelFormat::RGBA8_SRGB
+            || *format == PixelFormat::RGBX8_SRGB
+            || *format == PixelFormat::BGRA8_SRGB
+            || *format == PixelFormat::BGRX8_SRGB;
+        let is_bgra = *format == PixelFormat::BGRA8_SRGB || *format == PixelFormat::BGRX8_SRGB;
+
+        let jpeg_data = if is_4bpp && let Some((data, stride)) = pixels.as_strided() {
+            enc.encode_strided_4bpp_with_stop(
+                data,
+                stride,
+                width,
+                height,
+                is_bgra,
+                self.stop_ref(),
+            )?
         } else {
             let data = pixels
                 .to_contiguous_bytes()
@@ -1375,15 +1353,83 @@ mod tests {
     }
 
     #[test]
+    fn bgra8_and_bgrx8_match_rgb8_byte_for_byte_contiguous_and_strided() {
+        let (w, h) = (37u32, 29u32);
+        let stride_bytes = (w as usize + 5) * 4;
+        let mut rgb = Vec::with_capacity((w * h * 3) as usize);
+        let mut bgra_tight = Vec::with_capacity((w * h * 4) as usize);
+        let mut bgrx_strided = vec![0xDEu8; stride_bytes * h as usize];
+        for y in 0..h as usize {
+            for x in 0..w as usize {
+                let r = ((x * 7 + y * 3) & 0xFF) as u8;
+                let g = ((x * 5 + y * 11) & 0xFF) as u8;
+                let b = ((x * 13 + y * 17) & 0xFF) as u8;
+                let a = ((x ^ y) & 0xFF) as u8;
+                rgb.extend_from_slice(&[r, g, b]);
+                bgra_tight.extend_from_slice(&[b, g, r, a]);
+                let off = y * stride_bytes + x * 4;
+                bgrx_strided[off..off + 4].copy_from_slice(&[b, g, r, a ^ 0x5A]);
+            }
+        }
+
+        let bgrx_fmt = PixelFormat::BGRX8_SRGB;
+        for (cs, sub) in [
+            (JpegColorSpace::YCbCr, Subsampling::S420),
+            (JpegColorSpace::Rgb, Subsampling::S444),
+            (JpegColorSpace::YCbCr, Subsampling::Gray),
+        ] {
+            let make_cfg = || {
+                MozjpegEncoderConfig::new()
+                    .with_color_space(cs)
+                    .with_subsampling(sub)
+            };
+            let rgb_view = PixelView::new(&rgb, w, h, w as usize * 3, &RGB8).unwrap();
+            let bgra_view = PixelView::new(&bgra_tight, w, h, w as usize * 4, &BGRA8).unwrap();
+            let bgrx_view = PixelView::new(&bgrx_strided, w, h, stride_bytes, &bgrx_fmt).unwrap();
+
+            let out_rgb = make_cfg()
+                .job()
+                .encoder()
+                .unwrap()
+                .encode(rgb_view)
+                .unwrap();
+            let out_bgra = make_cfg()
+                .job()
+                .encoder()
+                .unwrap()
+                .encode(bgra_view)
+                .unwrap();
+            let out_bgrx = make_cfg()
+                .job()
+                .encoder()
+                .unwrap()
+                .encode(bgrx_view)
+                .unwrap();
+
+            assert_eq!(
+                out_bgra.data(),
+                out_rgb.data(),
+                "BGRA8 mismatch for ({cs:?}, {sub:?})"
+            );
+            assert_eq!(
+                out_bgrx.data(),
+                out_rgb.data(),
+                "BGRX8 strided mismatch for ({cs:?}, {sub:?})"
+            );
+        }
+    }
+
+    #[test]
     fn unsupported_pixel_format_rejected() {
-        let pixels = vec![0u8; 16 * 16 * 4];
-        let view = PixelView::new(&pixels, 16, 16, 16 * 4, &BGRA8).unwrap();
+        let rgb16 = PixelFormat::RGB16_SRGB;
+        let pixels = vec![0u8; 16 * 16 * 6];
+        let view = PixelView::new(&pixels, 16, 16, 16 * 6, &rgb16).unwrap();
         let err = MozjpegEncoderConfig::new()
             .job()
             .encoder()
             .unwrap()
             .encode(view)
-            .expect_err("BGRA8_SRGB must be rejected");
+            .expect_err("RGB16_SRGB must be rejected");
         assert!(matches!(err, Error::UnsupportedFeature(_)));
     }
 

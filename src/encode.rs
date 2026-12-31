@@ -3020,6 +3020,179 @@ impl Encoder {
         self.encode_rgba_to_writer_impl(rgba_data, width, height, output, &enough::Unstoppable)
     }
 
+    /// Stop-aware strided 4bpp (RGBA/RGBX or BGRA/BGRX) encoder.
+    ///
+    /// Converts row-by-row with a single-row RGB scratch buffer (no full-frame
+    /// intermediate allocation) and routes YCbCr conversion through the encoder's
+    /// SIMD/C-compat RGB-to-YCbCr path so output matches `encode_rgb_with_stop`
+    /// byte-for-byte.
+    #[cfg(feature = "zencodec")]
+    pub(crate) fn encode_strided_4bpp_with_stop(
+        &self,
+        src: &[u8],
+        stride: usize,
+        width: u32,
+        height: u32,
+        is_bgra: bool,
+        stop: &dyn enough::Stop,
+    ) -> Result<Vec<u8>> {
+        validate_dimensions(width, height)?;
+        self.check_limits(width, height, false)?;
+
+        let w = width as usize;
+        let h = height as usize;
+        let row_bytes = w
+            .checked_mul(4)
+            .ok_or(Error::InvalidDimensions { width, height })?;
+        if stride < row_bytes {
+            return Err(Error::BufferSizeMismatch {
+                expected: row_bytes,
+                actual: stride,
+            });
+        }
+        let min_len = if h == 0 {
+            0
+        } else {
+            stride
+                .checked_mul(h - 1)
+                .and_then(|v| v.checked_add(row_bytes))
+                .ok_or(Error::InvalidDimensions { width, height })?
+        };
+        if src.len() < min_len {
+            return Err(Error::BufferSizeMismatch {
+                expected: min_len,
+                actual: src.len(),
+            });
+        }
+
+        stop.check()?;
+        let mut output = Vec::new();
+        self.encode_strided_4bpp_to_writer_impl(src, stride, w, h, is_bgra, &mut output, stop)?;
+        stop.check()?;
+        Ok(output)
+    }
+
+    #[cfg(feature = "zencodec")]
+    #[allow(clippy::too_many_arguments)]
+    fn encode_strided_4bpp_to_writer_impl<W: Write>(
+        &self,
+        src: &[u8],
+        stride: usize,
+        width: usize,
+        height: usize,
+        is_bgra: bool,
+        output: W,
+        stop: &dyn enough::Stop,
+    ) -> Result<()> {
+        let num_pixels = width.checked_mul(height).ok_or(Error::InvalidDimensions {
+            width: width as u32,
+            height: height as u32,
+        })?;
+        let row_bytes = width * 4;
+
+        if self.color_space == JpegColorSpace::Rgb {
+            if self.subsampling == Subsampling::Gray {
+                return Err(Error::UnsupportedFeature(
+                    "JpegColorSpace::Rgb cannot be combined with Subsampling::Gray",
+                ));
+            }
+            let mut r_plane = try_alloc_vec(0u8, num_pixels)?;
+            let mut g_plane = try_alloc_vec(0u8, num_pixels)?;
+            let mut b_plane = try_alloc_vec(0u8, num_pixels)?;
+            for y in 0..height {
+                if y & 63 == 0 {
+                    stop.check()?;
+                }
+                let row = &src[y * stride..y * stride + row_bytes];
+                let off = y * width;
+                for (x, px) in row.as_chunks::<4>().0.iter().enumerate() {
+                    if is_bgra {
+                        r_plane[off + x] = px[2];
+                        g_plane[off + x] = px[1];
+                        b_plane[off + x] = px[0];
+                    } else {
+                        r_plane[off + x] = px[0];
+                        g_plane[off + x] = px[1];
+                        b_plane[off + x] = px[2];
+                    }
+                }
+            }
+            return self.encode_ycbcr_planes_to_writer(
+                &r_plane, &g_plane, &b_plane, width, height, output, stop,
+            );
+        }
+
+        if self.subsampling == Subsampling::Gray {
+            let mut gray = try_alloc_vec(0u8, num_pixels)?;
+            for y in 0..height {
+                if y & 63 == 0 {
+                    stop.check()?;
+                }
+                let row = &src[y * stride..y * stride + row_bytes];
+                let off = y * width;
+                for (x, px) in row.as_chunks::<4>().0.iter().enumerate() {
+                    let (r, g, b) = if is_bgra {
+                        (px[2], px[1], px[0])
+                    } else {
+                        (px[0], px[1], px[2])
+                    };
+                    gray[off + x] = crate::color::rgb_to_gray(r, g, b);
+                }
+            }
+            return self.encode_gray_to_writer_impl(
+                &gray,
+                width as u32,
+                height as u32,
+                output,
+                stop,
+            );
+        }
+
+        let mut y_plane = try_alloc_vec(0u8, num_pixels)?;
+        let mut cb_plane = try_alloc_vec(0u8, num_pixels)?;
+        let mut cr_plane = try_alloc_vec(0u8, num_pixels)?;
+        let mut row_rgb = try_alloc_vec(0u8, width * 3)?;
+
+        for y in 0..height {
+            if y & 63 == 0 {
+                stop.check()?;
+            }
+            let row = &src[y * stride..y * stride + row_bytes];
+            let conv_res = if is_bgra {
+                garb::bytes::bgra_to_rgb(row, &mut row_rgb)
+            } else {
+                garb::bytes::rgba_to_rgb(row, &mut row_rgb)
+            };
+            conv_res.map_err(|_| Error::BufferSizeMismatch {
+                expected: row_bytes,
+                actual: row.len(),
+            })?;
+            let off = y * width;
+            let end = off + width;
+            if self.c_compat_color {
+                convert_rgb_to_ycbcr_c_compat(
+                    &row_rgb,
+                    &mut y_plane[off..end],
+                    &mut cb_plane[off..end],
+                    &mut cr_plane[off..end],
+                    width,
+                );
+            } else {
+                (self.simd.color_convert_rgb_to_ycbcr)(
+                    &row_rgb,
+                    &mut y_plane[off..end],
+                    &mut cb_plane[off..end],
+                    &mut cr_plane[off..end],
+                    width,
+                );
+            }
+        }
+
+        self.encode_ycbcr_planes_to_writer(
+            &y_plane, &cb_plane, &cr_plane, width, height, output, stop,
+        )
+    }
+
     /// Stop-aware body of [`encode_rgba_to_writer`](Self::encode_rgba_to_writer).
     fn encode_rgba_to_writer_impl<W: Write>(
         &self,
