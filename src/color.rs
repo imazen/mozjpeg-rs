@@ -556,6 +556,91 @@ pub fn convert_rgba_to_ycbcr_c_compat(
     }
 }
 
+/// Deinterleave packed 3bpp RGB pixels into separate planar R, G, B byte slices
+/// via `magetypes` SIMD (`f32x8::load_rgb_u8_t`).
+pub(crate) fn deinterleave_3bpp_to_rgb_planes(
+    src: &[u8],
+    r_out: &mut [u8],
+    g_out: &mut [u8],
+    b_out: &mut [u8],
+) {
+    let n = r_out.len();
+    debug_assert_eq!(g_out.len(), n);
+    debug_assert_eq!(b_out.len(), n);
+    debug_assert_eq!(src.len(), n * 3);
+    attuned!(deinterleave_3bpp_simd(src, r_out, g_out, b_out));
+}
+
+#[attune(_*_t, define(f32x8))]
+fn deinterleave_3bpp_simd(
+    token: Token,
+    src: &[u8],
+    r_out: &mut [u8],
+    g_out: &mut [u8],
+    b_out: &mut [u8],
+) {
+    let (chunks, rem) = src.as_chunks::<24>();
+    let n_chunks = chunks.len();
+    for (i, chunk) in chunks.iter().enumerate() {
+        let (r, g, b) = f32x8::load_rgb_u8_t(token, chunk);
+        let base = i * 8;
+        r_out[base..base + 8].copy_from_slice(&r.to_u8());
+        g_out[base..base + 8].copy_from_slice(&g.to_u8());
+        b_out[base..base + 8].copy_from_slice(&b.to_u8());
+    }
+    let tail_base = n_chunks * 8;
+    for (j, px) in rem.as_chunks::<3>().0.iter().enumerate() {
+        r_out[tail_base + j] = px[0];
+        g_out[tail_base + j] = px[1];
+        b_out[tail_base + j] = px[2];
+    }
+}
+
+/// Deinterleave packed 4bpp RGBA/RGBX (`is_bgra == false`) or BGRA/BGRX (`is_bgra == true`)
+/// pixels into separate planar R, G, B byte slices via `magetypes` SIMD (`f32x8::load_rgba_u8_t`).
+pub(crate) fn deinterleave_4bpp_to_rgb_planes(
+    src: &[u8],
+    r_out: &mut [u8],
+    g_out: &mut [u8],
+    b_out: &mut [u8],
+    is_bgra: bool,
+) {
+    let n = r_out.len();
+    debug_assert_eq!(g_out.len(), n);
+    debug_assert_eq!(b_out.len(), n);
+    debug_assert_eq!(src.len(), n * 4);
+    if is_bgra {
+        attuned!(deinterleave_4bpp_simd(src, b_out, g_out, r_out));
+    } else {
+        attuned!(deinterleave_4bpp_simd(src, r_out, g_out, b_out));
+    }
+}
+
+#[attune(_*_t, define(f32x8))]
+fn deinterleave_4bpp_simd(
+    token: Token,
+    src: &[u8],
+    c0_out: &mut [u8],
+    c1_out: &mut [u8],
+    c2_out: &mut [u8],
+) {
+    let (chunks, rem) = src.as_chunks::<32>();
+    let n_chunks = chunks.len();
+    for (i, chunk) in chunks.iter().enumerate() {
+        let (c0, c1, c2, _) = f32x8::load_rgba_u8_t(token, chunk);
+        let base = i * 8;
+        c0_out[base..base + 8].copy_from_slice(&c0.to_u8());
+        c1_out[base..base + 8].copy_from_slice(&c1.to_u8());
+        c2_out[base..base + 8].copy_from_slice(&c2.to_u8());
+    }
+    let tail_base = n_chunks * 8;
+    for (j, px) in rem.as_chunks::<4>().0.iter().enumerate() {
+        c0_out[tail_base + j] = px[0];
+        c1_out[tail_base + j] = px[1];
+        c2_out[tail_base + j] = px[2];
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
