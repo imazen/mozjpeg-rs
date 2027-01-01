@@ -332,6 +332,14 @@ impl zencodec::encode::EncodeJob for MozjpegEncodeJob {
         {
             return Err(Box::new(UnsupportedOperation::MetadataRetention));
         }
+        if self.config.to_encoder().is_grayscale_output()
+            && retained
+                .icc_profile
+                .as_deref()
+                .is_some_and(|icc| !icc_profile_matches_output(icc, true))
+        {
+            return Err(Box::new(UnsupportedOperation::MetadataRetention));
+        }
         self.metadata = Some(retained.clone());
         self.metadata_requirement = Some(retained);
         Ok(())
@@ -410,6 +418,16 @@ impl MozjpegEncodeJob {
         }
         if !ENCODE_PIXEL_FORMATS.contains(&declaration.pixel_format) {
             return Err(Error::from(UnsupportedOperation::PixelFormat));
+        }
+        let output_is_gray = declaration.pixel_format == PixelFormat::GRAY8_SRGB
+            || self.config.to_encoder().is_grayscale_output();
+        if self
+            .metadata
+            .as_ref()
+            .and_then(|m| m.icc_profile.as_deref())
+            .is_some_and(|icc| !icc_profile_matches_output(icc, output_is_gray))
+        {
+            return Err(Error::from(UnsupportedOperation::MetadataRetention));
         }
         declaration
             .validate_exact_depth()
@@ -497,31 +515,22 @@ impl MozjpegEncoder {
             None => &enough::Unstoppable,
         }
     }
+}
 
-    /// Encode contiguous pixel bytes in the given pixel format using the prepared encoder.
-    fn encode_for_format(
-        &self,
-        enc: &crate::Encoder,
-        data: &[u8],
-        width: u32,
-        height: u32,
-        format: &PixelFormat,
-    ) -> Result<Vec<u8>, Error> {
-        let stop = self.stop_ref();
-        let stride_4bpp = (width as usize).saturating_mul(4);
-        if *format == PixelFormat::GRAY8_SRGB {
-            enc.encode_gray_with_stop(data, width, height, stop)
-        } else if *format == PixelFormat::RGBA8_SRGB || *format == PixelFormat::RGBX8_SRGB {
-            enc.encode_strided_4bpp_with_stop(data, stride_4bpp, width, height, false, stop)
-        } else if *format == PixelFormat::BGRA8_SRGB || *format == PixelFormat::BGRX8_SRGB {
-            enc.encode_strided_4bpp_with_stop(data, stride_4bpp, width, height, true, stop)
-        } else if *format == PixelFormat::RGB8_SRGB {
-            enc.encode_rgb_with_stop(data, width, height, stop)
+/// Check whether an ICC profile's data color space (ICC header bytes `16..20`,
+/// present when the standard `acsp` signature appears at bytes `36..40`) is
+/// compatible with the JPEG output component count (1-component grayscale vs
+/// 3-component RGB/YCbCr).
+fn icc_profile_matches_output(icc: &[u8], output_is_gray: bool) -> bool {
+    if icc.len() >= 40 && &icc[36..40] == b"acsp" {
+        let data_cs = &icc[16..20];
+        if output_is_gray {
+            data_cs == b"GRAY"
         } else {
-            Err(<Self as zencodec::encode::Encoder>::reject(
-                UnsupportedOperation::PixelFormat,
-            ))
+            data_cs == b"RGB " || data_cs == b"YCbC"
         }
+    } else {
+        true
     }
 }
 
@@ -542,26 +551,45 @@ impl zencodec::encode::Encoder for MozjpegEncoder {
             return Err(Self::reject(UnsupportedOperation::PixelFormat));
         }
 
+        let output_is_gray = *format == PixelFormat::GRAY8_SRGB || enc.is_grayscale_output();
+        if self
+            .metadata
+            .as_ref()
+            .and_then(|m| m.icc_profile.as_deref())
+            .is_some_and(|icc| !icc_profile_matches_output(icc, output_is_gray))
+        {
+            return Err(Self::reject(UnsupportedOperation::MetadataRetention));
+        }
+
         let is_4bpp = *format == PixelFormat::RGBA8_SRGB
             || *format == PixelFormat::RGBX8_SRGB
             || *format == PixelFormat::BGRA8_SRGB
             || *format == PixelFormat::BGRX8_SRGB;
         let is_bgra = *format == PixelFormat::BGRA8_SRGB || *format == PixelFormat::BGRX8_SRGB;
+        let stop = self.stop_ref();
 
-        let jpeg_data = if is_4bpp && let Some((data, stride)) = pixels.as_strided() {
-            enc.encode_strided_4bpp_with_stop(
-                data,
-                stride,
-                width,
-                height,
-                is_bgra,
-                self.stop_ref(),
-            )?
+        let jpeg_data = if is_4bpp {
+            if let Some((data, stride)) = pixels.as_strided() {
+                enc.encode_strided_4bpp_with_stop(data, stride, width, height, is_bgra, stop)?
+            } else {
+                enc.encode_rows_4bpp_with_stop(width, height, is_bgra, stop, |y| {
+                    pixels.row(y as u32)
+                })?
+            }
+        } else if *format == PixelFormat::RGB8_SRGB {
+            if let Some(data) = pixels.as_contiguous_bytes() {
+                enc.encode_rgb_with_stop(data, width, height, stop)?
+            } else {
+                enc.encode_rows_rgb_with_stop(width, height, stop, |y| pixels.row(y as u32))?
+            }
+        } else if *format == PixelFormat::GRAY8_SRGB {
+            if let Some(data) = pixels.as_contiguous_bytes() {
+                enc.encode_gray_with_stop(data, width, height, stop)?
+            } else {
+                enc.encode_rows_gray_with_stop(width, height, stop, |y| pixels.row(y as u32))?
+            }
         } else {
-            let data = pixels
-                .to_contiguous_bytes()
-                .map_err(|_| Error::AllocationFailed)?;
-            self.encode_for_format(&enc, &data, width, height, format)?
+            return Err(Self::reject(UnsupportedOperation::PixelFormat));
         };
 
         Ok(EncodeOutput::new(jpeg_data, ImageFormat::Jpeg))
@@ -1551,5 +1579,157 @@ mod tests {
         let est = config.estimate_encode_resources(&chars, &ComputeEnvironment::conservative());
         assert!(est.peak_memory_bytes_est().unwrap() >= chars.uncompressed_frame_bytes());
         assert!(est.peak_memory_bytes_max().unwrap() >= est.peak_memory_bytes_est().unwrap());
+    }
+
+    #[test]
+    fn short_rgb_writer_buffer_returns_error_not_panic() {
+        let enc = crate::Encoder::new(crate::Preset::BaselineFastest)
+            .color_space(crate::JpegColorSpace::Rgb)
+            .subsampling(crate::Subsampling::S444);
+        let mut out = Vec::new();
+        let short_rgb = vec![0u8; 16 * 15 * 3];
+        let err = enc
+            .encode_rgb_to_writer(&short_rgb, 16, 16, &mut out)
+            .expect_err("short RGB buffer must return Err");
+        assert!(matches!(
+            err,
+            Error::BufferSizeMismatch {
+                expected: 768,
+                actual: 720
+            }
+        ));
+
+        let short_rgba = vec![0u8; 16 * 15 * 4];
+        let err = enc
+            .encode_rgba_to_writer(&short_rgba, 16, 16, &mut out)
+            .expect_err("short RGBA buffer must return Err");
+        assert!(matches!(
+            err,
+            Error::BufferSizeMismatch {
+                expected: 1024,
+                actual: 960
+            }
+        ));
+    }
+
+    #[test]
+    fn icc_profile_class_mismatch_rejected_for_gray_and_color() {
+        fn make_icc_header(color_space: &[u8; 4]) -> Vec<u8> {
+            let mut icc = vec![0u8; 128];
+            icc[0..4].copy_from_slice(&128u32.to_be_bytes());
+            icc[16..20].copy_from_slice(color_space);
+            icc[36..40].copy_from_slice(b"acsp");
+            icc
+        }
+        let rgb_icc = make_icc_header(b"RGB ");
+        let gray_icc = make_icc_header(b"GRAY");
+        let bgra = vec![10u8; 8 * 8 * 4];
+        let gray = vec![10u8; 8 * 8];
+
+        // Subsampling::Gray + RGB ICC under PreserveExact must be rejected.
+        let meta_rgb = Metadata::default().with_icc(rgb_icc.clone());
+        assert!(
+            MozjpegEncoderConfig::new()
+                .with_subsampling(crate::Subsampling::Gray)
+                .job()
+                .try_with_metadata_policy(meta_rgb.clone(), MetadataPolicy::PreserveExact)
+                .is_err()
+        );
+
+        let gray_fmt = PixelFormat::GRAY8_SRGB;
+        let bgra_fmt = PixelFormat::BGRA8_SRGB;
+
+        // GRAY8 input + RGB ICC under PreserveExact must be rejected at encode time.
+        let job = MozjpegEncoderConfig::new()
+            .job()
+            .try_with_metadata_policy(meta_rgb, MetadataPolicy::PreserveExact)
+            .unwrap();
+        let gray_view = PixelView::new(&gray, 8, 8, 8, &gray_fmt).unwrap();
+        assert!(job.encoder().unwrap().encode(gray_view).is_err());
+
+        // Subsampling::Gray + GRAY ICC succeeds.
+        let meta_gray = Metadata::default().with_icc(gray_icc.clone());
+        let bgra_view = PixelView::new(&bgra, 8, 8, 32, &bgra_fmt).unwrap();
+        assert!(
+            MozjpegEncoderConfig::new()
+                .with_subsampling(crate::Subsampling::Gray)
+                .job()
+                .try_with_metadata_policy(meta_gray.clone(), MetadataPolicy::PreserveExact)
+                .unwrap()
+                .encoder()
+                .unwrap()
+                .encode(bgra_view)
+                .is_ok()
+        );
+
+        // Conversely, 3-component color output + GRAY ICC must be rejected.
+        let bgra_view = PixelView::new(&bgra, 8, 8, 32, &bgra_fmt).unwrap();
+        let job = MozjpegEncoderConfig::new()
+            .job()
+            .try_with_metadata_policy(meta_gray, MetadataPolicy::PreserveExact)
+            .unwrap();
+        assert!(job.encoder().unwrap().encode(bgra_view).is_err());
+    }
+
+    #[test]
+    fn banded_view_respects_limits_before_allocating_and_matches_tight() {
+        let (w, h) = (17u32, 18u32);
+        let wu = w as usize;
+        let hu = h as usize;
+        let tight_bgra: Vec<u8> = (0..wu * hu * 4).map(|i| (i * 29 % 251) as u8).collect();
+        let tight_rgb: Vec<u8> = (0..wu * hu * 3).map(|i| (i * 31 % 251) as u8).collect();
+        let tight_gray: Vec<u8> = (0..wu * hu).map(|i| (i * 37 % 251) as u8).collect();
+
+        // Build multi-band PixelBufs with 6 rows per band so `as_strided()` is None.
+        for (tight, bpp, fmt) in [
+            (&tight_bgra[..], 4usize, PixelFormat::BGRA8_SRGB),
+            (&tight_bgra[..], 4usize, PixelFormat::BGRX8_SRGB),
+            (&tight_rgb[..], 3usize, PixelFormat::RGB8_SRGB),
+            (&tight_gray[..], 1usize, PixelFormat::GRAY8_SRGB),
+        ] {
+            let mut banded_buf = zenpixels::PixelBuf::new_banded(
+                w,
+                h,
+                fmt.clone(),
+                zenpixels::BandSizing::RowsPerBand(6),
+            )
+            .unwrap();
+            for y in 0..h {
+                let off = y as usize * wu * bpp;
+                banded_buf.row_mut(y)[..wu * bpp].copy_from_slice(&tight[off..off + wu * bpp]);
+            }
+            let banded = banded_buf.as_view();
+            assert!(banded.as_strided().is_none(), "must exercise banded path");
+
+            let tight_view = PixelView::new(tight, w, h, wu * bpp, fmt.clone()).unwrap();
+            let ref_out = MozjpegEncoderConfig::new()
+                .job()
+                .encoder()
+                .unwrap()
+                .encode(tight_view)
+                .unwrap()
+                .into_vec();
+            let banded_out = MozjpegEncoderConfig::new()
+                .job()
+                .encoder()
+                .unwrap()
+                .encode(banded)
+                .unwrap()
+                .into_vec();
+            assert_eq!(banded_out, ref_out, "banded != tight for {fmt:?}");
+
+            // Tiny memory cap must reject banded view before full-frame copy.
+            let limits = ResourceLimits::none().with_max_memory(64);
+            assert!(
+                MozjpegEncoderConfig::new()
+                    .job()
+                    .with_limits(limits)
+                    .encoder()
+                    .unwrap()
+                    .encode(banded_buf.as_view())
+                    .is_err(),
+                "tiny memory cap must reject banded view"
+            );
+        }
     }
 }
