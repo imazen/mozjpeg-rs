@@ -1420,6 +1420,115 @@ mod tests {
     }
 
     #[test]
+    fn all_supported_layouts_strided_dirty_padding_and_odd_widths_match_tight() {
+        for &(w, h) in &[(1u32, 1u32), (3, 2), (7, 5), (15, 3), (17, 9)] {
+            let wu = w as usize;
+            let hu = h as usize;
+            let stride1 = wu + 5;
+            let stride3 = wu * 3 + 7;
+            let stride4 = (wu + 3) * 4 + 3;
+
+            let mut rgb_tight = Vec::with_capacity(wu * hu * 3);
+            let mut gray_tight = Vec::with_capacity(wu * hu);
+            let mut rgb_strided = vec![0xA1u8; stride3 * hu];
+            let mut gray_strided = vec![0xB2u8; stride1 * hu];
+            let mut rgba_strided = vec![0xC3u8; stride4 * hu];
+            let mut rgbx_strided = vec![0xD4u8; stride4 * hu];
+            let mut bgra_strided = vec![0xE5u8; stride4 * hu];
+            let mut bgrx_strided = vec![0xF6u8; stride4 * hu];
+
+            for y in 0..hu {
+                for x in 0..wu {
+                    let r = ((x * 29 + y * 13 + 7) & 0xFF) as u8;
+                    let g = ((x * 11 + y * 37 + 19) & 0xFF) as u8;
+                    let b = ((x * 43 + y * 17 + 3) & 0xFF) as u8;
+                    let dirty_a = ((x ^ y).wrapping_mul(53) & 0xFE) as u8;
+
+                    rgb_tight.extend_from_slice(&[r, g, b]);
+                    gray_tight.push(r);
+
+                    let o3 = y * stride3 + x * 3;
+                    rgb_strided[o3..o3 + 3].copy_from_slice(&[r, g, b]);
+                    gray_strided[y * stride1 + x] = r;
+
+                    let o4 = y * stride4 + x * 4;
+                    rgba_strided[o4..o4 + 4].copy_from_slice(&[r, g, b, dirty_a]);
+                    rgbx_strided[o4..o4 + 4].copy_from_slice(&[r, g, b, dirty_a ^ 0x33]);
+                    bgra_strided[o4..o4 + 4].copy_from_slice(&[b, g, r, dirty_a ^ 0x55]);
+                    bgrx_strided[o4..o4 + 4].copy_from_slice(&[b, g, r, dirty_a ^ 0xAA]);
+                }
+            }
+
+            // Gray8 strided vs tight
+            let gray_tight_out = MozjpegEncoderConfig::new()
+                .job()
+                .encoder()
+                .unwrap()
+                .encode(PixelView::new(&gray_tight, w, h, wu, &GRAY8).unwrap())
+                .unwrap();
+            let gray_strided_out = MozjpegEncoderConfig::new()
+                .job()
+                .encoder()
+                .unwrap()
+                .encode(PixelView::new(&gray_strided, w, h, stride1, &GRAY8).unwrap())
+                .unwrap();
+            assert_eq!(
+                gray_strided_out.data(),
+                gray_tight_out.data(),
+                "strided GRAY8 mismatch for {w}x{h}"
+            );
+
+            let rgbx_fmt = PixelFormat::RGBX8_SRGB;
+            let bgrx_fmt = PixelFormat::BGRX8_SRGB;
+            for (cs, sub) in [
+                (JpegColorSpace::YCbCr, Subsampling::S420),
+                (JpegColorSpace::Rgb, Subsampling::S444),
+                (JpegColorSpace::YCbCr, Subsampling::Gray),
+            ] {
+                let encode = |buf: &[u8], stride: usize, fmt: &PixelFormat| {
+                    let view = PixelView::new(buf, w, h, stride, fmt).unwrap();
+                    MozjpegEncoderConfig::new()
+                        .with_color_space(cs)
+                        .with_subsampling(sub)
+                        .job()
+                        .encoder()
+                        .unwrap()
+                        .encode(view)
+                        .unwrap()
+                        .into_vec()
+                };
+
+                let ref_rgb = encode(&rgb_tight, wu * 3, &RGB8);
+                assert_eq!(
+                    encode(&rgb_strided, stride3, &RGB8),
+                    ref_rgb,
+                    "strided RGB8 mismatch ({w}x{h}, {cs:?}, {sub:?})"
+                );
+                assert_eq!(
+                    encode(&rgba_strided, stride4, &RGBA8),
+                    ref_rgb,
+                    "strided RGBA8 mismatch ({w}x{h}, {cs:?}, {sub:?})"
+                );
+                assert_eq!(
+                    encode(&rgbx_strided, stride4, &rgbx_fmt),
+                    ref_rgb,
+                    "strided RGBX8 mismatch ({w}x{h}, {cs:?}, {sub:?})"
+                );
+                assert_eq!(
+                    encode(&bgra_strided, stride4, &BGRA8),
+                    ref_rgb,
+                    "strided BGRA8 mismatch ({w}x{h}, {cs:?}, {sub:?})"
+                );
+                assert_eq!(
+                    encode(&bgrx_strided, stride4, &bgrx_fmt),
+                    ref_rgb,
+                    "strided BGRX8 mismatch ({w}x{h}, {cs:?}, {sub:?})"
+                );
+            }
+        }
+    }
+
+    #[test]
     fn unsupported_pixel_format_rejected() {
         let rgb16 = PixelFormat::RGB16_SRGB;
         let pixels = vec![0u8; 16 * 16 * 6];

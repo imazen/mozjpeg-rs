@@ -3073,6 +3073,20 @@ impl Encoder {
     }
 
     #[cfg(feature = "zencodec")]
+    #[inline]
+    fn strip_4bpp_row_to_rgb(row: &[u8], row_rgb: &mut [u8], is_bgra: bool) -> Result<()> {
+        let conv_res = if is_bgra {
+            garb::bytes::bgra_to_rgb(row, row_rgb)
+        } else {
+            garb::bytes::rgba_to_rgb(row, row_rgb)
+        };
+        conv_res.map_err(|_| Error::BufferSizeMismatch {
+            expected: row_rgb.len() / 3 * 4,
+            actual: row.len(),
+        })
+    }
+
+    #[cfg(feature = "zencodec")]
     #[allow(clippy::too_many_arguments)]
     fn encode_strided_4bpp_to_writer_impl<W: Write>(
         &self,
@@ -3124,20 +3138,15 @@ impl Encoder {
 
         if self.subsampling == Subsampling::Gray {
             let mut gray = try_alloc_vec(0u8, num_pixels)?;
+            let mut row_rgb = try_alloc_vec(0u8, width * 3)?;
             for y in 0..height {
                 if y & 63 == 0 {
                     stop.check()?;
                 }
                 let row = &src[y * stride..y * stride + row_bytes];
+                Self::strip_4bpp_row_to_rgb(row, &mut row_rgb, is_bgra)?;
                 let off = y * width;
-                for (x, px) in row.as_chunks::<4>().0.iter().enumerate() {
-                    let (r, g, b) = if is_bgra {
-                        (px[2], px[1], px[0])
-                    } else {
-                        (px[0], px[1], px[2])
-                    };
-                    gray[off + x] = crate::color::rgb_to_gray(r, g, b);
-                }
+                crate::color::convert_rgb_to_gray(&row_rgb, &mut gray[off..off + width], width, 1);
             }
             return self.encode_gray_to_writer_impl(
                 &gray,
@@ -3158,15 +3167,7 @@ impl Encoder {
                 stop.check()?;
             }
             let row = &src[y * stride..y * stride + row_bytes];
-            let conv_res = if is_bgra {
-                garb::bytes::bgra_to_rgb(row, &mut row_rgb)
-            } else {
-                garb::bytes::rgba_to_rgb(row, &mut row_rgb)
-            };
-            conv_res.map_err(|_| Error::BufferSizeMismatch {
-                expected: row_bytes,
-                actual: row.len(),
-            })?;
+            Self::strip_4bpp_row_to_rgb(row, &mut row_rgb, is_bgra)?;
             let off = y * width;
             let end = off + width;
             if self.c_compat_color {
