@@ -527,7 +527,7 @@ fn icc_profile_matches_output(icc: &[u8], output_is_gray: bool) -> bool {
         if output_is_gray {
             data_cs == b"GRAY"
         } else {
-            data_cs == b"RGB " || data_cs == b"YCbC"
+            data_cs == b"RGB " || data_cs == b"YCbr"
         }
     } else {
         true
@@ -1669,6 +1669,140 @@ mod tests {
             .try_with_metadata_policy(meta_gray, MetadataPolicy::PreserveExact)
             .unwrap();
         assert!(job.encoder().unwrap().encode(bgra_view).is_err());
+
+        // Real ICC `YCbr` signature is accepted for 3-component color and rejected for gray;
+        // invalid `YCbC` / `CMYK` signatures are rejected for both.
+        let ycbr_icc = make_icc_header(b"YCbr");
+        let meta_ycbr = Metadata::default().with_icc(ycbr_icc);
+        let bgra_view = PixelView::new(&bgra, 8, 8, 32, &bgra_fmt).unwrap();
+        assert!(
+            MozjpegEncoderConfig::new()
+                .job()
+                .try_with_metadata_policy(meta_ycbr.clone(), MetadataPolicy::PreserveExact)
+                .unwrap()
+                .encoder()
+                .unwrap()
+                .encode(bgra_view)
+                .is_ok()
+        );
+        assert!(
+            MozjpegEncoderConfig::new()
+                .with_subsampling(crate::Subsampling::Gray)
+                .job()
+                .try_with_metadata_policy(meta_ycbr, MetadataPolicy::PreserveExact)
+                .is_err()
+        );
+        for bad_sig in [b"YCbC", b"CMYK"] {
+            let meta_bad = Metadata::default().with_icc(make_icc_header(bad_sig));
+            let bgra_view = PixelView::new(&bgra, 8, 8, 32, &bgra_fmt).unwrap();
+            let job = MozjpegEncoderConfig::new()
+                .job()
+                .try_with_metadata_policy(meta_bad, MetadataPolicy::PreserveExact)
+                .unwrap();
+            assert!(job.encoder().unwrap().encode(bgra_view).is_err());
+        }
+    }
+
+    #[test]
+    fn grayscale_memory_limit_accounts_for_live_gray_plane_consistently() {
+        let (w, h) = (64u32, 64u32);
+        let rgb = vec![100u8; (w * h * 3) as usize];
+        let bgra = vec![100u8; (w * h * 4) as usize];
+        let gray = vec![100u8; (w * h) as usize];
+        let mut banded_rgb = zenpixels::PixelBuf::new_banded(
+            w,
+            h,
+            PixelFormat::RGB8_SRGB,
+            zenpixels::BandSizing::RowsPerBand(7),
+        )
+        .unwrap();
+        let mut banded_bgra = zenpixels::PixelBuf::new_banded(
+            w,
+            h,
+            PixelFormat::BGRA8_SRGB,
+            zenpixels::BandSizing::RowsPerBand(7),
+        )
+        .unwrap();
+        let mut banded_gray = zenpixels::PixelBuf::new_banded(
+            w,
+            h,
+            PixelFormat::GRAY8_SRGB,
+            zenpixels::BandSizing::RowsPerBand(7),
+        )
+        .unwrap();
+        for y in 0..h {
+            banded_rgb.row_mut(y).fill(100);
+            banded_bgra.row_mut(y).fill(100);
+            banded_gray.row_mut(y).fill(100);
+        }
+
+        // At 64x64 quality 85 effort 0, two simultaneous 4,096-byte planes need
+        // >= 8,192 bytes; a 6,144-byte cap must reject every path that holds a
+        // live staging plane alongside the MCU buffer.
+        let cfg = MozjpegEncoderConfig::new()
+            .with_codec_quality(85.0)
+            .with_generic_effort(0)
+            .with_subsampling(crate::Subsampling::Gray);
+        let tight_cap = ResourceLimits::none().with_max_memory(6_144);
+        let rgb_fmt = PixelFormat::RGB8_SRGB;
+        let bgra_fmt = PixelFormat::BGRA8_SRGB;
+        let gray_fmt = PixelFormat::GRAY8_SRGB;
+
+        for (label, view) in [
+            (
+                "tight RGB8",
+                PixelView::new(&rgb, w, h, (w * 3) as usize, &rgb_fmt).unwrap(),
+            ),
+            ("banded RGB8", banded_rgb.as_view()),
+            (
+                "tight BGRA8",
+                PixelView::new(&bgra, w, h, (w * 4) as usize, &bgra_fmt).unwrap(),
+            ),
+            ("banded BGRA8", banded_bgra.as_view()),
+            ("banded GRAY8", banded_gray.as_view()),
+        ] {
+            let err = cfg
+                .clone()
+                .job()
+                .with_limits(tight_cap)
+                .encoder()
+                .unwrap()
+                .encode(view)
+                .expect_err("6,144-byte cap must reject grayscale staging working set");
+            assert!(
+                matches!(err, Error::AllocationLimitExceeded { .. }),
+                "{label}: expected AllocationLimitExceeded, got {err:?}"
+            );
+        }
+        // Tight and banded RGB8 must use the same memory estimate under Subsampling::Gray.
+        let ok_cap = ResourceLimits::none().with_max_memory(11_000);
+        assert!(
+            cfg.clone()
+                .job()
+                .with_limits(ok_cap)
+                .encoder()
+                .unwrap()
+                .encode(PixelView::new(&rgb, w, h, (w * 3) as usize, &rgb_fmt).unwrap())
+                .is_ok()
+        );
+        assert!(
+            cfg.clone()
+                .job()
+                .with_limits(ok_cap)
+                .encoder()
+                .unwrap()
+                .encode(banded_rgb.as_view())
+                .is_ok()
+        );
+        // Contiguous GRAY8 does not allocate a staging copy and fits under 6,144.
+        assert!(
+            cfg.job()
+                .with_limits(tight_cap)
+                .encoder()
+                .unwrap()
+                .encode(PixelView::new(&gray, w, h, w as usize, &gray_fmt).unwrap())
+                .is_ok()
+        );
     }
 
     #[test]

@@ -984,6 +984,16 @@ impl Encoder {
     /// * `height` - Image height
     /// * `is_gray` - True for grayscale images (affects memory estimate)
     fn check_limits(&self, width: u32, height: u32, is_gray: bool) -> Result<()> {
+        self.check_limits_with_staging(width, height, is_gray, 0)
+    }
+
+    fn check_limits_with_staging(
+        &self,
+        width: u32,
+        height: u32,
+        is_gray: bool,
+        extra_staging_bytes: usize,
+    ) -> Result<()> {
         let limits = &self.limits;
 
         // Check dimension limits
@@ -1016,9 +1026,12 @@ impl Encoder {
             } else {
                 self.estimate_resources(width, height)
             };
-            if estimate.peak_memory_bytes > limits.max_alloc_bytes {
+            let peak = estimate
+                .peak_memory_bytes
+                .saturating_add(extra_staging_bytes);
+            if peak > limits.max_alloc_bytes {
                 return Err(Error::AllocationLimitExceeded {
-                    estimated: estimate.peak_memory_bytes,
+                    estimated: peak,
                     limit: limits.max_alloc_bytes,
                 });
             }
@@ -1406,7 +1419,13 @@ impl Encoder {
         validate_dimensions(width, height)?;
 
         // Check all resource limits
-        self.check_limits(width, height, false)?;
+        let is_gray = self.subsampling == Subsampling::Gray;
+        let extra = if is_gray {
+            (width as usize).saturating_mul(height as usize)
+        } else {
+            0
+        };
+        self.check_limits_with_staging(width, height, is_gray, extra)?;
 
         // Use checked arithmetic to prevent overflow
         let expected_len = (width as usize)
@@ -1666,7 +1685,13 @@ impl Encoder {
         validate_dimensions(width, height)?;
 
         // Check all resource limits
-        self.check_limits(width, height, false)?;
+        let is_gray = self.subsampling == Subsampling::Gray;
+        let extra = if is_gray {
+            (width as usize).saturating_mul(height as usize)
+        } else {
+            0
+        };
+        self.check_limits_with_staging(width, height, is_gray, extra)?;
 
         // Check buffer size
         let expected_len = (width as usize)
@@ -3025,8 +3050,8 @@ impl Encoder {
     /// Converts row-by-row with a single-row RGB scratch buffer (no full-frame
     /// intermediate allocation) and routes YCbCr conversion through the encoder's
     /// SIMD/C-compat RGB-to-YCbCr path. Matches `encode_rgb_with_stop`
-    /// byte-for-byte when smoothing is disabled (`smoothing_factor == 0`) and
-    /// `c_compat_color` is off (both always true for the `zencodec` adapter).
+    /// byte-for-byte when smoothing is 0, which is always true for the
+    /// `zencodec` adapter.
     #[cfg(feature = "zencodec")]
     pub(crate) fn encode_strided_4bpp_with_stop(
         &self,
@@ -3038,7 +3063,16 @@ impl Encoder {
         stop: &dyn enough::Stop,
     ) -> Result<Vec<u8>> {
         validate_dimensions(width, height)?;
-        self.check_limits(width, height, self.subsampling == Subsampling::Gray)?;
+        let is_gray = self.subsampling == Subsampling::Gray;
+        let row_scratch = (width as usize).saturating_mul(3);
+        let extra = if is_gray {
+            (width as usize)
+                .saturating_mul(height as usize)
+                .saturating_add(row_scratch)
+        } else {
+            row_scratch
+        };
+        self.check_limits_with_staging(width, height, is_gray, extra)?;
 
         let w = width as usize;
         let h = height as usize;
@@ -3098,7 +3132,16 @@ impl Encoder {
         F: Fn(usize) -> &'a [u8],
     {
         validate_dimensions(width, height)?;
-        self.check_limits(width, height, self.subsampling == Subsampling::Gray)?;
+        let is_gray = self.subsampling == Subsampling::Gray;
+        let row_scratch = (width as usize).saturating_mul(3);
+        let extra = if is_gray {
+            (width as usize)
+                .saturating_mul(height as usize)
+                .saturating_add(row_scratch)
+        } else {
+            row_scratch
+        };
+        self.check_limits_with_staging(width, height, is_gray, extra)?;
         stop.check()?;
         let mut output = Vec::new();
         self.encode_rows_4bpp_to_writer_impl(
@@ -3128,7 +3171,13 @@ impl Encoder {
         F: Fn(usize) -> &'a [u8],
     {
         validate_dimensions(width, height)?;
-        self.check_limits(width, height, self.subsampling == Subsampling::Gray)?;
+        let is_gray = self.subsampling == Subsampling::Gray;
+        let extra = if is_gray {
+            (width as usize).saturating_mul(height as usize)
+        } else {
+            0
+        };
+        self.check_limits_with_staging(width, height, is_gray, extra)?;
         stop.check()?;
         let w = width as usize;
         let h = height as usize;
@@ -3259,7 +3308,8 @@ impl Encoder {
         F: Fn(usize) -> &'a [u8],
     {
         validate_dimensions(width, height)?;
-        self.check_limits(width, height, true)?;
+        let extra = (width as usize).saturating_mul(height as usize);
+        self.check_limits_with_staging(width, height, true, extra)?;
         stop.check()?;
         let w = width as usize;
         let h = height as usize;
