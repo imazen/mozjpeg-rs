@@ -1803,6 +1803,46 @@ mod tests {
                 .encode(PixelView::new(&gray, w, h, w as usize, &gray_fmt).unwrap())
                 .is_ok()
         );
+
+        // Native encode_rgb / encode_rgb_with_stop: 10,240 admits unsmoothed
+        // grayscale RGB8, and rejects both optimized and MozjpegExact smoothed
+        // encodes (which allocate live smoothing buffers).
+        let base_native = crate::Encoder::new(crate::Preset::BaselineFastest)
+            .quality(85)
+            .subsampling(crate::Subsampling::Gray)
+            .trellis(crate::TrellisConfig::disabled())
+            .limits(crate::Limits::none().max_alloc_bytes(10_240));
+        assert!(base_native.encode_rgb(&rgb, w, h).is_ok());
+        assert!(
+            base_native
+                .encode_rgb_with_stop(&rgb, w, h, &enough::Unstoppable)
+                .is_ok()
+        );
+
+        let opt_smoothed = base_native.clone().smoothing(50);
+        assert!(matches!(
+            opt_smoothed.encode_rgb(&rgb, w, h),
+            Err(Error::AllocationLimitExceeded { .. })
+        ));
+        assert!(matches!(
+            opt_smoothed.encode_rgb_with_stop(&rgb, w, h, &enough::Unstoppable),
+            Err(Error::AllocationLimitExceeded { .. })
+        ));
+
+        let exact_smoothed = base_native
+            .trellis(
+                crate::TrellisConfig::disabled()
+                    .mode(crate::TrellisMode::MozjpegExact { speed_level: 0 }),
+            )
+            .smoothing(50);
+        assert!(matches!(
+            exact_smoothed.encode_rgb(&rgb, w, h),
+            Err(Error::AllocationLimitExceeded { .. })
+        ));
+        assert!(matches!(
+            exact_smoothed.encode_rgb_with_stop(&rgb, w, h, &enough::Unstoppable),
+            Err(Error::AllocationLimitExceeded { .. })
+        ));
     }
 
     #[test]

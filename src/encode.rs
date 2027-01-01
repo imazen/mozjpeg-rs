@@ -983,6 +983,29 @@ impl Encoder {
     /// * `width` - Image width
     /// * `height` - Image height
     /// * `is_gray` - True for grayscale images (affects memory estimate)
+    // Extra live staging bytes allocated by `encode_rgb` / `encode_rgb_with_stop`
+    // beyond the base resource estimate (the converted gray plane under
+    // `Subsampling::Gray`, plus any live input-smoothing buffer).
+    fn rgb_staging_extra(&self, width: u32, height: u32) -> usize {
+        let w = width as usize;
+        let h = height as usize;
+        let pixels = w.saturating_mul(h);
+        let is_gray = self.subsampling == Subsampling::Gray;
+        let mut extra = if is_gray { pixels } else { 0 };
+        if self.smoothing > 0 {
+            if self.exact_mode() {
+                if is_gray {
+                    let bw = w.div_ceil(DCTSIZE).saturating_mul(DCTSIZE);
+                    let bh = h.div_ceil(DCTSIZE).saturating_mul(DCTSIZE);
+                    extra = extra.saturating_add(bw.saturating_mul(bh));
+                }
+            } else {
+                extra = extra.saturating_add(pixels.saturating_mul(3));
+            }
+        }
+        extra
+    }
+
     fn check_limits(&self, width: u32, height: u32, is_gray: bool) -> Result<()> {
         self.check_limits_with_staging(width, height, is_gray, 0)
     }
@@ -1420,12 +1443,12 @@ impl Encoder {
 
         // Check all resource limits
         let is_gray = self.subsampling == Subsampling::Gray;
-        let extra = if is_gray {
-            (width as usize).saturating_mul(height as usize)
-        } else {
-            0
-        };
-        self.check_limits_with_staging(width, height, is_gray, extra)?;
+        self.check_limits_with_staging(
+            width,
+            height,
+            is_gray,
+            self.rgb_staging_extra(width, height),
+        )?;
 
         // Use checked arithmetic to prevent overflow
         let expected_len = (width as usize)
@@ -1686,12 +1709,12 @@ impl Encoder {
 
         // Check all resource limits
         let is_gray = self.subsampling == Subsampling::Gray;
-        let extra = if is_gray {
-            (width as usize).saturating_mul(height as usize)
-        } else {
-            0
-        };
-        self.check_limits_with_staging(width, height, is_gray, extra)?;
+        self.check_limits_with_staging(
+            width,
+            height,
+            is_gray,
+            self.rgb_staging_extra(width, height),
+        )?;
 
         // Check buffer size
         let expected_len = (width as usize)
