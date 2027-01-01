@@ -21,7 +21,7 @@
 # - Criterion provides statistical analysis (CI, outlier detection)
 
 # mozjpeg-rs requires Rust 1.90 or newer.
-FROM rust:1.100-bookworm AS builder
+FROM rust:1.101-bookworm AS builder
 
 RUN apt-get update && apt-get install -y \
     cmake \
