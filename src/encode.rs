@@ -3119,17 +3119,14 @@ impl Encoder {
                 }
                 let row = &src[y * stride..y * stride + row_bytes];
                 let off = y * width;
-                for (x, px) in row.as_chunks::<4>().0.iter().enumerate() {
-                    if is_bgra {
-                        r_plane[off + x] = px[2];
-                        g_plane[off + x] = px[1];
-                        b_plane[off + x] = px[0];
-                    } else {
-                        r_plane[off + x] = px[0];
-                        g_plane[off + x] = px[1];
-                        b_plane[off + x] = px[2];
-                    }
-                }
+                let end = off + width;
+                crate::color::deinterleave_4bpp_to_rgb_planes(
+                    row,
+                    &mut r_plane[off..end],
+                    &mut g_plane[off..end],
+                    &mut b_plane[off..end],
+                    is_bgra,
+                );
             }
             return self.encode_ycbcr_planes_to_writer(
                 &r_plane, &g_plane, &b_plane, width, height, output, stop,
@@ -3292,10 +3289,27 @@ impl Encoder {
         let mut r_plane = try_alloc_vec(0u8, num_pixels)?;
         let mut g_plane = try_alloc_vec(0u8, num_pixels)?;
         let mut b_plane = try_alloc_vec(0u8, num_pixels)?;
-        for (i, px) in pixels.chunks_exact(bytes_per_pixel).enumerate() {
-            r_plane[i] = px[0];
-            g_plane[i] = px[1];
-            b_plane[i] = px[2];
+        match bytes_per_pixel {
+            3 => crate::color::deinterleave_3bpp_to_rgb_planes(
+                &pixels[..num_pixels * 3],
+                &mut r_plane,
+                &mut g_plane,
+                &mut b_plane,
+            ),
+            4 => crate::color::deinterleave_4bpp_to_rgb_planes(
+                &pixels[..num_pixels * 4],
+                &mut r_plane,
+                &mut g_plane,
+                &mut b_plane,
+                false,
+            ),
+            _ => {
+                for (i, px) in pixels.chunks_exact(bytes_per_pixel).enumerate() {
+                    r_plane[i] = px[0];
+                    g_plane[i] = px[1];
+                    b_plane[i] = px[2];
+                }
+            }
         }
         self.encode_ycbcr_planes_to_writer(
             &r_plane, &g_plane, &b_plane, width, height, output, stop,
