@@ -46,16 +46,34 @@ static MOZJPEG_ENCODE_CAPS: EncodeCapabilities = EncodeCapabilities::new()
     .with_quality_range(1.0, 100.0)
     .with_effort_range(0, 3);
 
+const fn srgb_opaque() -> zenpixels::ColorSpace {
+    zenpixels::ColorSpace::rgb(
+        zenpixels::Primaries::Bt709,
+        zenpixels::Transfer::Srgb,
+        zenpixels::SignalRange::Full,
+        zenpixels::AlphaMode::Opaque,
+        None,
+    )
+}
+
+const RGBA8_SRGB_OPAQUE: PixelFormat =
+    PixelFormat::new_const(zenpixels::SampleLayout::RGBA8, srgb_opaque());
+const BGRA8_SRGB_OPAQUE: PixelFormat =
+    PixelFormat::new_const(zenpixels::SampleLayout::BGRA8, srgb_opaque());
+
 /// Supported encode pixel formats.
 ///
-/// RGBA8, RGBX8, BGRA8, and BGRX8 are supported directly — the 4th byte
-/// (alpha or padding) is ignored and rows are converted row-by-row with a
-/// single-row scratch buffer (no full-frame intermediate allocation).
+/// RGBA8, RGBX8, BGRA8, and BGRX8 (including opaque alpha variants) are
+/// supported directly — the 4th byte (alpha or padding) is ignored and rows
+/// are converted row-by-row with a single-row scratch buffer (no full-frame
+/// intermediate allocation).
 static ENCODE_PIXEL_FORMATS: &[PixelFormat] = &[
     PixelFormat::RGB8_SRGB,
     PixelFormat::RGBA8_SRGB,
+    RGBA8_SRGB_OPAQUE,
     PixelFormat::RGBX8_SRGB,
     PixelFormat::BGRA8_SRGB,
+    BGRA8_SRGB_OPAQUE,
     PixelFormat::BGRX8_SRGB,
     PixelFormat::GRAY8_SRGB,
 ];
@@ -562,10 +580,14 @@ impl zencodec::encode::Encoder for MozjpegEncoder {
         }
 
         let is_4bpp = *format == PixelFormat::RGBA8_SRGB
+            || *format == RGBA8_SRGB_OPAQUE
             || *format == PixelFormat::RGBX8_SRGB
             || *format == PixelFormat::BGRA8_SRGB
+            || *format == BGRA8_SRGB_OPAQUE
             || *format == PixelFormat::BGRX8_SRGB;
-        let is_bgra = *format == PixelFormat::BGRA8_SRGB || *format == PixelFormat::BGRX8_SRGB;
+        let is_bgra = *format == PixelFormat::BGRA8_SRGB
+            || *format == BGRA8_SRGB_OPAQUE
+            || *format == PixelFormat::BGRX8_SRGB;
         let stop = self.stop_ref();
 
         let jpeg_data = if is_4bpp {
@@ -1904,6 +1926,125 @@ mod tests {
                     .is_err(),
                 "tiny memory cap must reject banded view"
             );
+        }
+    }
+
+    #[test]
+    fn supported_pixel_formats_include_opaque_rgba_and_bgra() {
+        let srgb_opaque = zenpixels::ColorSpace::rgb(
+            zenpixels::Primaries::Bt709,
+            zenpixels::Transfer::Srgb,
+            zenpixels::SignalRange::Full,
+            zenpixels::AlphaMode::Opaque,
+            None,
+        );
+        let rgba8_opaque =
+            PixelFormat::new_const(zenpixels::SampleLayout::RGBA8, srgb_opaque.clone());
+        let bgra8_opaque = PixelFormat::new_const(zenpixels::SampleLayout::BGRA8, srgb_opaque);
+        let formats = MozjpegEncoderConfig::supported_pixel_formats();
+        assert!(
+            formats.contains(&rgba8_opaque),
+            "RGBA8 with AlphaMode::Opaque must be in supported pixel formats"
+        );
+        assert!(
+            formats.contains(&bgra8_opaque),
+            "BGRA8 with AlphaMode::Opaque must be in supported pixel formats"
+        );
+    }
+
+    #[test]
+    fn rgba8_and_bgra8_opaque_encode_and_row_encoder_match_rgb8_and_decode() {
+        use zune_jpeg::zune_core::bytestream::ZCursor;
+
+        let srgb_opaque = zenpixels::ColorSpace::rgb(
+            zenpixels::Primaries::Bt709,
+            zenpixels::Transfer::Srgb,
+            zenpixels::SignalRange::Full,
+            zenpixels::AlphaMode::Opaque,
+            None,
+        );
+        let rgba8_opaque =
+            PixelFormat::new_const(zenpixels::SampleLayout::RGBA8, srgb_opaque.clone());
+        let bgra8_opaque = PixelFormat::new_const(zenpixels::SampleLayout::BGRA8, srgb_opaque);
+
+        let (w, h) = (32u32, 32u32);
+        let n = (w * h) as usize;
+        // Distinct R/G/B constants so any R/B channel swap is immediately caught on decode.
+        let (r, g, b) = (210u8, 90u8, 35u8);
+        let mut rgb = Vec::with_capacity(n * 3);
+        let mut rgba = Vec::with_capacity(n * 4);
+        let mut bgra = Vec::with_capacity(n * 4);
+        for _ in 0..n {
+            rgb.extend_from_slice(&[r, g, b]);
+            rgba.extend_from_slice(&[r, g, b, 255]);
+            bgra.extend_from_slice(&[b, g, r, 255]);
+        }
+
+        let config = MozjpegEncoderConfig::new()
+            .with_generic_effort(0)
+            .with_codec_quality(95.0);
+        let ref_jpeg = config
+            .clone()
+            .job()
+            .encoder()
+            .unwrap()
+            .encode(PixelView::new(&rgb, w, h, w as usize * 3, &RGB8).unwrap())
+            .unwrap();
+
+        for (label, bytes, fmt) in [
+            ("RGBA8 Opaque", &rgba[..], &rgba8_opaque),
+            ("BGRA8 Opaque", &bgra[..], &bgra8_opaque),
+        ] {
+            // One-shot encode
+            let view = PixelView::new(bytes, w, h, w as usize * 4, fmt).unwrap();
+            let oneshot = config
+                .clone()
+                .job()
+                .encoder()
+                .unwrap()
+                .encode(view)
+                .unwrap_or_else(|e| panic!("{label} one-shot encode failed: {e}"));
+            assert_eq!(
+                oneshot.data(),
+                ref_jpeg.data(),
+                "{label} one-shot JPEG must match RGB8 byte-for-byte"
+            );
+
+            // Streaming row_encoder
+            let decl = EncodeDeclaration::new(w, h, fmt.clone());
+            let job = config.clone().job().with_canvas_size(w, h);
+            let plan = job
+                .plan_encode(&decl)
+                .unwrap_or_else(|e| panic!("{label} plan_encode failed: {e}"));
+            let mut row_enc = job
+                .row_encoder(&decl)
+                .unwrap_or_else(|e| panic!("{label} row_encoder failed: {e}"));
+            assert_eq!(row_enc.plan(), &plan);
+            for y in (0..h).step_by(16) {
+                let rows = 16u32.min(h - y);
+                let start = y as usize * w as usize * 4;
+                let end = start + rows as usize * w as usize * 4;
+                let strip =
+                    PixelView::new(&bytes[start..end], w, rows, w as usize * 4, fmt).unwrap();
+                row_enc.push_rows(strip).unwrap();
+            }
+            let streamed = row_enc.finish().unwrap();
+            assert_eq!(
+                streamed.data(),
+                ref_jpeg.data(),
+                "{label} row_encoder JPEG must match RGB8 byte-for-byte"
+            );
+
+            // Independent decode check via zune-jpeg
+            let mut dec = zune_jpeg::JpegDecoder::new(ZCursor::new(oneshot.data()));
+            let decoded = dec.decode().expect("zune-jpeg decode must succeed");
+            assert_eq!(decoded.len(), n * 3);
+            for px in decoded.as_chunks::<3>().0 {
+                assert!(
+                    px[0].abs_diff(r) <= 3 && px[1].abs_diff(g) <= 3 && px[2].abs_diff(b) <= 3,
+                    "{label}: decoded pixel {px:?} drifted from ({r}, {g}, {b})"
+                );
+            }
         }
     }
 }
